@@ -11,6 +11,15 @@ pub struct Gdb {
     buffer: Vec<u8>,
     ready: VecDeque<String>,
     pub is_running: bool,
+    /// Welcher Thread zuletzt angehalten hat
+    pub stopped: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Watch {
+    Write,
+    Read,
+    Both,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -45,6 +54,7 @@ impl Gdb {
             ready: VecDeque::new(),
             // beim verbinden hält der stub das spiel an
             is_running: false,
+            stopped: None,
         };
         gdb.stream.write_all(b"+")?;
         gdb.command("?")?;
@@ -110,6 +120,26 @@ impl Gdb {
         }
     }
 
+    /// Merkt sich den Thread aus sowas wie `T05thread:1f;`
+    fn note(&mut self, packet: &str) -> bool {
+        if !packet.starts_with(['T', 'S']) {
+            return false;
+        }
+        let thread = packet.split_once("thread:").map(|p| p.1);
+        self.stopped = thread.and_then(|t| t.split(';').next()).map(str::to_owned);
+        true
+    }
+
+    fn wait_stop(&mut self) -> io::Result<()> {
+        loop {
+            // davor können noch andere pakete kommen
+            let packet = self.packet()?;
+            if self.note(&packet) {
+                return Ok(());
+            }
+        }
+    }
+
     /// Meldet `true`, sobald das Spiel an einem Haltepunkt oder Fehler steht.
     pub fn poll_stop(&mut self) -> io::Result<bool> {
         if !self.is_running {
@@ -117,7 +147,7 @@ impl Gdb {
         }
         self.fill()?;
         while let Some(packet) = self.ready.pop_front() {
-            if packet.starts_with(['T', 'S']) {
+            if self.note(&packet) {
                 self.is_running = false;
                 return Ok(true);
             }
@@ -127,8 +157,7 @@ impl Gdb {
 
     pub fn pause(&mut self) -> io::Result<()> {
         self.stream.write_all(&[3])?;
-        // davor können noch andere pakete kommen
-        while !self.packet()?.starts_with(['T', 'S']) {}
+        self.wait_stop()?;
         self.is_running = false;
         Ok(())
     }
@@ -141,13 +170,23 @@ impl Gdb {
 
     pub fn step(&mut self) -> io::Result<()> {
         self.send("s")?;
-        while !self.packet()?.starts_with(['T', 'S']) {}
-        Ok(())
+        self.wait_stop()
     }
 
     pub fn set_breakpoint(&mut self, address: u64, on: bool) -> io::Result<()> {
         let kind = if on { 'Z' } else { 'z' };
         self.expect_ok(&format!("{kind}0,{address:x},4"))
+    }
+
+    /// Hält an, sobald jemand diesen Speicher anfasst. Kann nicht jeder Emulator.
+    pub fn set_watch(&mut self, address: u64, len: u64, kind: Watch, on: bool) -> io::Result<()> {
+        let sign = if on { 'Z' } else { 'z' };
+        let number = match kind {
+            Watch::Write => 2,
+            Watch::Read => 3,
+            Watch::Both => 4,
+        };
+        self.expect_ok(&format!("{sign}{number},{address:x},{len:x}"))
     }
 
     /// Die Modul-Liste des Stubs. Kennt er den Befehl nicht, kommt einfach nichts zurück.
@@ -196,6 +235,26 @@ impl Gdb {
         from_hex(&reply)
             .filter(|b| b.len() == len && !reply.starts_with('E'))
             .ok_or_else(|| broken("This memory cannot be read."))
+    }
+
+    pub fn write_memory(&mut self, address: u64, data: &[u8]) -> io::Result<()> {
+        // manche stubs haben kleine puffer
+        for (i, part) in data.chunks(512).enumerate() {
+            let hex: String = part.iter().map(|b| format!("{b:02x}")).collect();
+            let at = address + i as u64 * 512;
+            self.expect_ok(&format!("M{at:x},{:x}:{hex}", part.len()))?;
+        }
+        Ok(())
+    }
+
+    /// 0 bis 30 sind x0 bis x30, 31 ist sp und 32 ist pc.
+    pub fn write_register(&mut self, number: usize, value: u64) -> io::Result<()> {
+        let hex: String = value
+            .to_le_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        self.expect_ok(&format!("P{number:x}={hex}"))
     }
 
     /// Aufrufliste über die Frame-Pointer. Rücksprungadressen zeigen auf den Aufruf selbst.
@@ -272,7 +331,9 @@ mod tests {
                     "m1000,10" => {
                         hex(&[&0u64.to_le_bytes()[..], &0x4004u64.to_le_bytes()].concat())
                     }
-                    "Z0,3000,4" => "OK".into(),
+                    "Z0,3000,4" | "Z2,1000,4" | "M1000,2:beef" | "P5=0100000000000000" => {
+                        "OK".into()
+                    }
                     "qfThreadInfo" => "m1,2".into(),
                     "qsThreadInfo" => "l".into(),
                     "c" | "D" => continue,
@@ -298,6 +359,10 @@ mod tests {
         gdb.resume().unwrap();
         assert!(!gdb.poll_stop().unwrap());
         gdb.pause().unwrap();
+        gdb.set_watch(0x1000, 4, Watch::Write, true).unwrap();
+        assert!(gdb.set_watch(0x1000, 4, Watch::Read, true).is_err());
+        gdb.write_memory(0x1000, &[0xbe, 0xef]).unwrap();
+        gdb.write_register(5, 1).unwrap();
         assert_eq!(gdb.threads().unwrap(), ["1", "2"]);
         let registers = gdb.registers().unwrap();
         assert_eq!(registers.pc, 0x3000);

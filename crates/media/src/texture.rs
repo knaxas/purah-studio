@@ -1,7 +1,7 @@
 use crate::{
-    Error, Result, astc, fail,
+    Error, Result, astc, bc7, bntx, fail,
     image::Image,
-    parallel, set_u32, slice,
+    parallel, set_u16, set_u32, slice,
     tiling::{Tiling, default_block_height},
     u16_at, u32_at, u64_at,
 };
@@ -51,9 +51,52 @@ impl Pixels {
         }
     }
 
-    pub fn is_writable(self) -> bool {
-        !matches!(self, Self::Bc2 | Self::Bc7 | Self::Rgba16F)
+    /// Nummer in der Datei. `old` verrät, ob Farben wie auf dem Bildschirm gemeint sind.
+    fn id(self, container: Container, old: &Texture) -> Option<u32> {
+        if old.pixels == Some(self) {
+            return Some(old.format);
+        }
+        if container == Container::Txtg {
+            return Some(match self {
+                Self::Bc1 => 0x202,
+                Self::Bc3 => 0x505,
+                Self::Bc4 => 0x606,
+                Self::Bc5 => 0x707,
+                Self::Bc7 => 0x901,
+                Self::Rgba8 => 0xa0a,
+                Self::Rg8 => 0xb0b,
+                Self::R8 => 0xc0c,
+                _ => return None,
+            });
+        }
+        let (kind, has_color) = match self {
+            Self::R8 => (0x02, false),
+            Self::Rg8 => (0x09, false),
+            Self::Rgba8 => (0x0b, true),
+            Self::Rgba16F => return Some(0x1505),
+            Self::Bc1 => (0x1a, true),
+            Self::Bc2 => (0x1b, true),
+            Self::Bc3 => (0x1c, true),
+            Self::Bc4 => (0x1d, false),
+            Self::Bc5 => (0x1e, false),
+            Self::Bc7 => (0x20, true),
+            Self::Astc(w, h) => (0x2d + ASTC.iter().position(|a| *a == (w, h))? as u32, true),
+        };
+        let screen = has_color && old.format & 0xff == 6;
+        Some(kind << 8 | if screen { 6 } else { 1 })
     }
+
+    /// Formate, in die man eine Textur umwandeln kann
+    pub const CHOICES: [Self; 8] = [
+        Self::Bc1,
+        Self::Bc3,
+        Self::Bc4,
+        Self::Bc5,
+        Self::Bc7,
+        Self::Rgba8,
+        Self::Rg8,
+        Self::R8,
+    ];
 
     fn from_txtg(id: u16) -> Option<Self> {
         Some(match id {
@@ -165,12 +208,20 @@ impl Pixels {
             format.compress_block_masked(pixels, u32::MAX, params, &mut out);
             out
         };
-        if !self.is_writable() {
-            return fail("The editor cannot write this image format");
-        }
         let rows = parallel(image.height.div_ceil(bh), |y| {
             let block = |x: usize| match self {
                 Self::Bc1 => bc(texpresso::Format::Bc1, x, y),
+                Self::Bc2 => bc(texpresso::Format::Bc2, x, y),
+                Self::Bc7 => {
+                    let mut pixels = [[0; 4]; 16];
+                    pixels.copy_from_slice(&image.block(x, y, 4, 4));
+                    bc7::block(&pixels).to_vec()
+                }
+                Self::Rgba16F => {
+                    let pixel = image.block(x, y, 1, 1)[0];
+                    let parts = pixel.map(|v| to_half(f32::from(v) / 255.0).to_le_bytes());
+                    parts.concat()
+                }
                 Self::Bc3 => bc(texpresso::Format::Bc3, x, y),
                 Self::Bc4 => bc(texpresso::Format::Bc4, x, y),
                 Self::Bc5 => bc(texpresso::Format::Bc5, x, y),
@@ -192,6 +243,16 @@ impl std::fmt::Display for Pixels {
             other => f.write_str(&format!("{other:?}").to_uppercase()),
         }
     }
+}
+
+/// Nur für 0 bis 1, mehr gibt ein PNG nicht her
+fn to_half(v: f32) -> u16 {
+    if v < 2f32.powi(-14) {
+        return (v * 2f32.powi(24)).round() as u16;
+    }
+    let bits = v.to_bits();
+    let rounded = bits + 0x1000;
+    ((rounded >> 13) - (112 << 10)) as u16
 }
 
 fn half(v: u16) -> f32 {
@@ -275,7 +336,7 @@ impl Textures {
 
     pub fn open(data: &[u8]) -> Result<Self> {
         let (container, list) = if data.starts_with(b"BNTX") {
-            (Container::Bntx, bntx(data)?)
+            (Container::Bntx, read_bntx(data)?)
         } else {
             (Container::Txtg, vec![txtg(data)?])
         };
@@ -384,6 +445,169 @@ impl Textures {
     }
 }
 
+impl Textures {
+    pub fn is_archive(&self) -> bool {
+        self.container == Container::Bntx
+    }
+
+    fn entries(&self) -> Vec<(usize, String)> {
+        let names = self.list.iter().map(|t| t.name.clone());
+        names.enumerate().collect()
+    }
+
+    /// Hängt eine Kopie unter neuem Namen an, ihr Bild kann man danach ersetzen.
+    pub fn copy(&self, index: usize, name: &str) -> Result<Vec<u8>> {
+        let mut all = self.entries();
+        all.push((index, name.to_owned()));
+        self.arrange(&all)
+    }
+
+    pub fn remove(&self, index: usize) -> Result<Vec<u8>> {
+        let mut all = self.entries();
+        all.retain(|e| e.0 != index);
+        self.arrange(&all)
+    }
+
+    /// Schreibt das Archiv mit genau diesen Bildern neu, jeweils alter Platz und Name.
+    pub fn arrange(&self, all: &[(usize, String)]) -> Result<Vec<u8>> {
+        match self.container {
+            Container::Bntx => bntx::arrange(&self.data, all),
+            Container::Txtg => fail("This file can only hold one picture"),
+        }
+    }
+
+    /// Wie `replace`, aber Größe und Format dürfen sich ändern. Geht nur mit einer Ebene.
+    pub fn rebuild(&self, index: usize, pixels: Pixels, image: &Image) -> Result<Vec<u8>> {
+        let missing = || Error("This texture does not exist".into());
+        let old = self.list.get(index).ok_or_else(missing)?;
+        let same = old.pixels == Some(pixels);
+        if same && (image.width, image.height) == (old.width, old.height) {
+            return self.replace(index, 0, image);
+        }
+        if old.layers != 1 {
+            return fail("Textures with several layers must keep their size and format");
+        }
+        let (width, height) = (image.width, image.height);
+        if width == 0 || height == 0 || width.max(height) > 8192 {
+            return fail("The image must have 1 to 8192 pixels on each side");
+        }
+        let id = pixels.id(self.container, old);
+        let id = id.ok_or_else(|| Error("This format does not work in this file".into()))?;
+        let rows = height.div_ceil(pixels.block().1);
+        let mut new = Texture {
+            width,
+            height,
+            pixels: Some(pixels),
+            format: id,
+            block_height: default_block_height(rows),
+            surfaces: Vec::new(),
+            ..old.clone()
+        };
+        new.mips = match old.mips {
+            1 => 1,
+            _ => (width.max(height).ilog2() as usize + 1).min(15),
+        };
+        let mut surfaces = Vec::new();
+        let mut image = image.clone();
+        for mip in 0..new.mips {
+            if mip > 0 {
+                image = image.half();
+            }
+            let tiling = new.tiling(pixels, mip);
+            let block = 512 * tiling.block_height;
+            let mut tiled = vec![0; tiling.size()];
+            tiling.to_tiled(&pixels.encode(&image)?, &mut tiled);
+            if self.container == Container::Bntx {
+                tiled.resize(tiled.len().next_multiple_of(block), 0);
+            }
+            surfaces.push(tiled);
+        }
+        match self.container {
+            Container::Txtg => self.new_txtg(&new, &surfaces),
+            Container::Bntx => self.new_bntx(index, &new, &surfaces),
+        }
+    }
+
+    fn new_txtg(&self, new: &Texture, surfaces: &[Vec<u8>]) -> Result<Vec<u8>> {
+        let mut data = self.data[..TABLE].to_vec();
+        set_u16(&mut data, 8, new.width as u16);
+        set_u16(&mut data, 0xa, new.height as u16);
+        data[0xe] = new.mips as u8;
+        set_u16(&mut data, 0x3c, new.format as u16);
+        for mip in 0..surfaces.len() {
+            data.extend([0, 0, mip as u8, 1]);
+        }
+        let mut packed = Vec::new();
+        for tiled in surfaces {
+            let raw = zstd::bulk::compress(tiled, 16);
+            let raw = raw.map_err(|e| Error(format!("Packing failed: {e}")))?;
+            data.extend((raw.len() as u32).to_le_bytes());
+            data.extend(6u32.to_le_bytes());
+            packed.extend(raw);
+        }
+        data.extend(packed);
+        Ok(data)
+    }
+
+    /// Alle Bilder liegen hintereinander, also rutscht alles hinter dem neuen weiter.
+    fn new_bntx(&self, index: usize, new: &Texture, surfaces: &[Vec<u8>]) -> Result<Vec<u8>> {
+        let old = &self.data;
+        let table = u64_at(old, 0x28)?;
+        let area = u64_at(old, 0x30)?;
+        let links = u32_at(old, 0x18)? as usize;
+        if slice(old, area, 4)? != b"BRTD" || slice(old, links, 0x40)?[..4] != *b"_RLT" {
+            return fail("This texture file has an unknown layout");
+        }
+        let mut data = old[..area + 16].to_vec();
+        for i in 0..self.list.len() {
+            let info = u64_at(old, table + i * 8)?;
+            let offsets = u64_at(old, info + 0x70)?;
+            let mips = usize::from(u16_at(old, info + 0x16)?);
+            let start = u64_at(old, offsets)?;
+            let size = u32_at(old, info + 0x50)? as usize;
+            let align = (u32_at(old, info + 0x54)? as usize).clamp(1, 1 << 16);
+            let at = data.len().next_multiple_of(align);
+            data.resize(at, 0);
+            if i != index {
+                data.extend(slice(old, start, size)?);
+                for mip in 0..mips {
+                    let place = u64_at(old, offsets + mip * 8)?;
+                    let place = place.checked_sub(start).map(|p| p + at);
+                    let place = place.ok_or_else(|| Error("The file is damaged".into()))?;
+                    set_u32(&mut data, offsets + mip * 8, place as u32);
+                }
+                continue;
+            }
+            // für mehr stufen als vorher ist in der tabelle kein platz
+            let mips = mips.min(surfaces.len());
+            for (mip, tiled) in surfaces.iter().take(mips).enumerate() {
+                let place = data.len() as u32;
+                set_u32(&mut data, offsets + mip * 8, place);
+                data.extend(tiled);
+            }
+            let size = (data.len() - at) as u32;
+            set_u16(&mut data, info + 0x16, mips as u16);
+            set_u32(&mut data, info + 0x1c, new.format);
+            set_u32(&mut data, info + 0x24, new.width as u32);
+            set_u32(&mut data, info + 0x28, new.height as u32);
+            set_u32(&mut data, info + 0x34, new.block_height.trailing_zeros());
+            set_u32(&mut data, info + 0x50, size);
+        }
+        let place = data.len().next_multiple_of(0x1000);
+        data.resize(place, 0);
+        let size = (place - area) as u32;
+        set_u32(&mut data, area + 8, size);
+        data.extend(&old[links..]);
+        set_u32(&mut data, place + 4, place as u32);
+        // zweiter abschnitt der tabelle: bilddaten
+        set_u32(&mut data, place + 0x34, size);
+        set_u32(&mut data, 0x18, place as u32);
+        let total = data.len() as u32;
+        set_u32(&mut data, 0x1c, total);
+        Ok(data)
+    }
+}
+
 fn txtg(data: &[u8]) -> Result<Texture> {
     let width = usize::from(u16_at(data, 8)?);
     let height = usize::from(u16_at(data, 0xa)?);
@@ -465,7 +689,7 @@ impl std::io::Write for Counter {
     }
 }
 
-fn bntx(data: &[u8]) -> Result<Vec<Texture>> {
+fn read_bntx(data: &[u8]) -> Result<Vec<Texture>> {
     let count = u32_at(data, 0x24)? as usize;
     let table = u64_at(data, 0x28)?;
     slice(data, table, count.saturating_mul(8))?;

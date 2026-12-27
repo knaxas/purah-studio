@@ -5,15 +5,15 @@ use std::{
 };
 
 use eframe::egui::{
-    Area, Context, Event, Frame, Id, Key, Modifiers, Order, Pos2, RichText, Ui, vec2,
+    Align2, Area, Context, Event, Frame, Id, Key, Modifiers, Order, Pos2, RichText, Ui, vec2,
 };
-use lsp::{Client, Completion, Position, Problem, Request};
+use lsp::{Client, Completion, Edits, Fix, Position, Problem, Request, Signature};
 use project::Mod;
 use toolchain::{Detector, ToolId};
 
 use crate::{
     document::{Document, Source},
-    editor::{CodeEditor, Language, Mark},
+    editor::{Buffer, CodeEditor, Language, Mark},
     jobs::Job,
     knowledge::Knowledge,
     shared::{BAD, Shared, WARNING},
@@ -46,6 +46,8 @@ struct Opened {
 pub enum Found {
     Definition(Vec<lsp::Location>),
     References(Vec<lsp::Location>),
+    Edits(Edits),
+    Failed(String),
 }
 
 /// Alles, was clangd zum Editor beiträgt
@@ -59,6 +61,10 @@ pub struct CodeHelp {
     marked: HashMap<u64, u64>,
     popup: Option<Popup>,
     completion: Option<u64>,
+    signature: Option<Signature>,
+    signature_request: Option<u64>,
+    fixes: Option<Vec<Fix>>,
+    fixes_request: Option<u64>,
     lookup: Option<(u64, Request)>,
     hover: Hover,
     last_typing: Option<Instant>,
@@ -76,6 +82,27 @@ fn code_path(document: &Document) -> Option<&PathBuf> {
 fn cursor(editor: &CodeEditor) -> Position {
     let (line, column) = editor.buffer.position(editor.buffer.selection().head);
     Position { line, column }
+}
+
+fn selected(editor: &CodeEditor) -> lsp::Range {
+    let range = editor.buffer.selection().range();
+    let place = |at: usize| {
+        let (line, column) = editor.buffer.position(at);
+        Position { line, column }
+    };
+    lsp::Range {
+        start: place(range.start),
+        end: place(range.end),
+    }
+}
+
+pub fn apply_edits(buffer: &mut Buffer, edits: &[lsp::TextEdit]) {
+    let at = |p: Position| buffer.offset(p.line, p.column);
+    let edits = edits
+        .iter()
+        .map(|e| (at(e.range.start)..at(e.range.end), e.text.clone()));
+    let edits = edits.collect();
+    buffer.apply_edits(edits);
 }
 
 /// Anfang des Wortes links vom Cursor
@@ -270,6 +297,20 @@ impl CodeHelp {
                         });
                     }
                 }
+                lsp::Event::Edits(edits) => found = Some(Found::Edits(edits)),
+                lsp::Event::Failed(text) => found = Some(Found::Failed(text)),
+                lsp::Event::Signature(id, help) if self.signature_request == Some(id) => {
+                    self.signature_request = None;
+                    self.signature = help;
+                }
+                lsp::Event::Fixes(id, fixes) if self.fixes_request == Some(id) => {
+                    self.fixes_request = None;
+                    if fixes.is_empty() {
+                        found = Some(Found::Failed("clangd knows no fix for this".into()));
+                    } else {
+                        self.fixes = Some(fixes);
+                    }
+                }
                 lsp::Event::Stopped => {
                     self.client = None;
                     self.opened.clear();
@@ -337,9 +378,128 @@ impl CodeHelp {
             let request = client.request(kind, path, cursor(editor));
             match kind {
                 Request::Completion => self.completion = Some(request),
+                Request::Signature => self.signature_request = Some(request),
                 _ => self.lookup = Some((request, kind)),
             }
         }
+    }
+
+    /// Der offene Code und clangd dazu, mit frischem Text
+    fn ready<'a>(
+        &mut self,
+        documents: &'a HashMap<u64, Document>,
+        id: Option<u64>,
+    ) -> Option<(&mut Client, &'a Path, &'a CodeEditor)> {
+        self.sync(documents);
+        let document = documents.get(&id?)?;
+        let (path, editor) = (code_path(document)?, document.editor()?);
+        let known = self.opened.contains_key(path);
+        let client = self.client.as_mut().filter(|_| known)?;
+        Some((client, path, editor))
+    }
+
+    /// Falsch, wenn seit der letzten Nachricht an clangd weitergetippt wurde
+    pub fn is_current(&self, path: &Path, document: &Document) -> bool {
+        let known = self.opened.get(path);
+        known.is_some_and(|o| o.revision == document.revision())
+    }
+
+    pub fn rename(&mut self, documents: &HashMap<u64, Document>, id: Option<u64>, name: &str) {
+        if let Some((client, path, editor)) = self.ready(documents, id) {
+            client.rename(path, cursor(editor), name);
+        }
+    }
+
+    /// Räumt die Auswahl auf, ohne Auswahl die ganze Datei.
+    pub fn format(&mut self, documents: &HashMap<u64, Document>, id: Option<u64>) {
+        if let Some((client, path, editor)) = self.ready(documents, id) {
+            let selection = editor.buffer.selection();
+            let range = (!selection.is_empty()).then(|| selected(editor));
+            client.format(path, range);
+        }
+    }
+
+    pub fn find_fixes(&mut self, documents: &HashMap<u64, Document>, id: Option<u64>) {
+        let known = id.and_then(|id| code_path(documents.get(&id)?));
+        let problems = known.and_then(|p| self.problems.get(p)).cloned();
+        let Some((client, path, editor)) = self.ready(documents, id) else {
+            return;
+        };
+        let range = selected(editor);
+        let near = problems.unwrap_or_default().into_iter().filter(|p| {
+            p.range.start.line <= range.end.line && p.range.end.line >= range.start.line
+        });
+        let near: Vec<Problem> = near.collect();
+        // direkt auf dem fehler findet clangd am meisten
+        let range = near.first().map_or(range, |p| p.range);
+        let request = client.fixes(path, range, &near);
+        self.fixes_request = Some(request);
+    }
+
+    /// Liste mit Korrekturen neben dem Cursor
+    fn show_fixes(
+        &mut self,
+        ui: &Ui,
+        documents: &HashMap<u64, Document>,
+        id: u64,
+    ) -> Option<Edits> {
+        let editor = documents.get(&id).and_then(Document::editor);
+        let cursor = editor.and_then(|e| e.cursor_rect);
+        let (Some(fixes), Some(cursor)) = (&self.fixes, cursor) else {
+            return None;
+        };
+        let mut chosen = None;
+        let area = Area::new(Id::unique("korrekturen"))
+            .order(Order::Foreground)
+            .fixed_pos(cursor.left_bottom() + vec2(0.0, 2.0))
+            .show(ui.ctx(), |ui| {
+                Frame::popup(ui.style()).show(ui, |ui| {
+                    for fix in fixes.iter().take(20) {
+                        if ui.selectable_label(false, &fix.title).clicked() {
+                            chosen = Some(fix.clone());
+                        }
+                    }
+                });
+            });
+        let away = ui.input(|i| i.pointer.any_pressed()) && !area.response.contains_pointer();
+        if away || chosen.is_some() || pressed(ui, Modifiers::NONE, Key::Escape) {
+            self.fixes = None;
+        }
+        self.client.as_mut()?.apply(chosen?)
+    }
+
+    fn show_signature(&mut self, ui: &Ui, editor: &CodeEditor) {
+        let (Some(help), Some(cursor)) = (&self.signature, editor.cursor_rect) else {
+            return;
+        };
+        if pressed(ui, Modifiers::NONE, Key::Escape) {
+            self.signature = None;
+            return;
+        }
+        let cut = |from: usize, to: usize| -> String {
+            help.label
+                .chars()
+                .skip(from)
+                .take(to.saturating_sub(from))
+                .collect()
+        };
+        let (from, to) = help.active.unwrap_or_default();
+        Area::new(Id::unique("parameter"))
+            .order(Order::Tooltip)
+            .interactable(false)
+            .pivot(Align2::LEFT_BOTTOM)
+            .fixed_pos(cursor.left_top() - vec2(0.0, 4.0))
+            .show(ui.ctx(), |ui| {
+                Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_max_width(700.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.monospace(cut(0, from));
+                        ui.label(RichText::new(cut(from, to)).monospace().strong());
+                        ui.monospace(cut(to, usize::MAX));
+                    });
+                });
+            });
     }
 
     /// Tasten für die Vorschlagsliste, bevor der Editor sie bekommt
@@ -401,8 +561,8 @@ impl CodeHelp {
         documents: &mut HashMap<u64, Document>,
         active: Option<u64>,
         knowledge: &Knowledge,
-    ) {
-        let Some(id) = active else { return };
+    ) -> Option<Edits> {
+        let id = active?;
         if self.typed {
             let editor = documents.get(&id).and_then(Document::editor);
             let writable = editor.filter(|e| e.language() == Language::Cpp && !e.read_only);
@@ -412,15 +572,25 @@ impl CodeHelp {
                 self.popup = None;
                 self.completion = None;
             }
+            let before = editor.map(|e| {
+                let head = e.buffer.selection().head;
+                head.checked_sub(1)
+                    .and_then(|i| e.buffer.rope().get_char(i))
+            });
+            let opens = matches!(before, Some(Some('(' | ',')));
+            if writable.is_some() && (opens || self.signature.is_some()) {
+                self.request(Request::Signature, documents, active);
+            }
         }
         if ui.input(|i| i.pointer.any_pressed() && !i.pointer.any_down()) {
             self.popup = None;
+            self.signature = None;
         }
-        let Some(editor) = documents.get_mut(&id).and_then(Document::editor_mut) else {
-            return;
-        };
+        let editor = documents.get_mut(&id).and_then(Document::editor_mut)?;
+        self.show_signature(ui, editor);
         self.show_popup(ui, editor);
         self.show_hover(ui, documents, id, knowledge);
+        self.show_fixes(ui, documents, id)
     }
 
     fn show_popup(&mut self, ui: &Ui, editor: &mut CodeEditor) {

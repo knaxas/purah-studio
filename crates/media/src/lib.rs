@@ -1,11 +1,15 @@
 //! Texturen und Ton: ansehen, exportieren, austauschen.
 pub mod astc;
 pub mod bars;
+pub mod font;
 pub mod image;
 pub mod sound;
 pub mod texture;
+pub mod video;
 
 mod adpcm;
+mod bc7;
+mod bntx;
 mod opus;
 mod tiling;
 mod wav;

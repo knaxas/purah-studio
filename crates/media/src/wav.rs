@@ -41,6 +41,67 @@ impl Audio {
         out
     }
 
+    /// WAV, MP3, OGG, FLAC, M4A und was sonst so rumliegt
+    pub fn from_any(data: &[u8]) -> Result<Self> {
+        use symphonia::core::{
+            audio::SampleBuffer, codecs::DecoderOptions, errors::Error as Problem,
+            formats::FormatOptions, io::MediaSourceStream, meta::MetadataOptions, probe::Hint,
+        };
+        if data.starts_with(b"RIFF") {
+            return Self::from_wav(data);
+        }
+        let bad = |e: Problem| Error(format!("This sound file cannot be read: {e}"));
+        let source = std::io::Cursor::new(data.to_vec());
+        let source = MediaSourceStream::new(Box::new(source), Default::default());
+        let options = FormatOptions {
+            enable_gapless: true,
+            ..FormatOptions::default()
+        };
+        let probe = symphonia::default::get_probe();
+        let probed = probe.format(&Hint::new(), source, &options, &MetadataOptions::default());
+        let mut file = probed.map_err(bad)?.format;
+        let track = file.default_track();
+        let track = track.ok_or_else(|| Error("This file contains no sound".into()))?;
+        let id = track.id;
+        let codecs = symphonia::default::get_codecs();
+        let decoder = codecs.make(&track.codec_params, &DecoderOptions::default());
+        let mut decoder = decoder.map_err(bad)?;
+        let mut out = Self {
+            rate: 0,
+            channels: Vec::new(),
+        };
+        loop {
+            let packet = match file.next_packet() {
+                Ok(packet) => packet,
+                Err(Problem::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                Err(e) => return Err(bad(e)),
+            };
+            if packet.track_id() != id {
+                continue;
+            }
+            let frame = match decoder.decode(&packet) {
+                Ok(frame) => frame,
+                // einzelne kaputte stücke überspringen, machen andere player auch so
+                Err(Problem::DecodeError(_)) => continue,
+                Err(e) => return Err(bad(e)),
+            };
+            let count = frame.spec().channels.count();
+            out.rate = frame.spec().rate;
+            out.channels.resize(count, Vec::new());
+            let mut buffer = SampleBuffer::<i16>::new(frame.capacity() as u64, *frame.spec());
+            buffer.copy_interleaved_ref(frame);
+            for samples in buffer.samples().chunks_exact(count.max(1)) {
+                for (channel, sample) in out.channels.iter_mut().zip(samples) {
+                    channel.push(*sample);
+                }
+            }
+        }
+        if out.channels.first().is_none_or(Vec::is_empty) {
+            return fail("This file contains no sound");
+        }
+        Ok(out)
+    }
+
     pub fn from_wav(data: &[u8]) -> Result<Self> {
         if data.get(..4) != Some(b"RIFF") || data.get(8..12) != Some(b"WAVE") {
             return fail("This is not a WAV file");

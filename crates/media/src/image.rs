@@ -20,6 +20,44 @@ impl Image {
         Ok(out)
     }
 
+    /// PNG, JPG, BMP, TGA und WebP
+    pub fn from_any(data: &[u8]) -> Result<Self> {
+        if data.starts_with(b"\x89PNG") {
+            return Self::from_png(data);
+        }
+        let bad = |e: image::ImageError| Error(format!("This picture cannot be read: {e}"));
+        let reader = image::ImageReader::new(std::io::Cursor::new(data));
+        let mut reader = reader
+            .with_guessed_format()
+            .map_err(|e| Error(format!("This picture cannot be read: {e}")))?;
+        // TGA hat keinen erkennbaren anfang
+        if reader.format().is_none() {
+            reader.set_format(image::ImageFormat::Tga);
+        }
+        let picture = reader.decode().map_err(bad)?.into_rgba8();
+        Ok(Self {
+            width: picture.width() as usize,
+            height: picture.height() as usize,
+            rgba: picture.into_raw(),
+        })
+    }
+
+    pub fn scaled(&self, width: usize, height: usize) -> Self {
+        if (width, height) == (self.width, self.height) {
+            return self.clone();
+        }
+        let source =
+            image::RgbaImage::from_raw(self.width as u32, self.height as u32, self.rgba.clone());
+        let filter = image::imageops::FilterType::CatmullRom;
+        let picture = source
+            .map(|s| image::imageops::resize(&s, width as u32, height as u32, filter).into_raw());
+        Self {
+            width,
+            height,
+            rgba: picture.unwrap_or_else(|| vec![0; width * height * 4]),
+        }
+    }
+
     pub fn from_png(data: &[u8]) -> Result<Self> {
         let bad = |e: png::DecodingError| Error(format!("The PNG cannot be read: {e}"));
         let mut decoder = png::Decoder::new(std::io::Cursor::new(data));
@@ -95,4 +133,35 @@ impl Image {
         }
         out
     }
+}
+
+/// Graues Bild mit 16 Bit, für Höhen
+pub fn gray_to_png(width: usize, height: usize, values: &[u16]) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width as u32, height as u32);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_depth(png::BitDepth::Sixteen);
+    let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_be_bytes()).collect();
+    encoder
+        .write_header()
+        .and_then(|mut w| w.write_image_data(&bytes))
+        .map_err(|e| Error(format!("The PNG cannot be written: {e}")))?;
+    Ok(out)
+}
+
+/// Breite, Höhe und Werte. Bei Farbbildern zählt der erste Kanal.
+pub fn gray_from_png(data: &[u8]) -> Result<(usize, usize, Vec<u16>)> {
+    let bad = |e: png::DecodingError| Error(format!("The PNG cannot be read: {e}"));
+    let decoder = png::Decoder::new(std::io::Cursor::new(data));
+    let mut reader = decoder.read_info().map_err(bad)?;
+    let size = reader.output_buffer_size();
+    let mut pixels = vec![0; size.ok_or_else(|| Error("The PNG is too large".into()))?];
+    let info = reader.next_frame(&mut pixels).map_err(bad)?;
+    if info.bit_depth != png::BitDepth::Sixteen {
+        return fail("Heights need a PNG with 16 bits per channel, 8 bits are too coarse");
+    }
+    let step = info.color_type.samples() * 2;
+    let values = pixels[..info.buffer_size()].chunks_exact(step);
+    let values = values.map(|v| u16::from_be_bytes([v[0], v[1]])).collect();
+    Ok((info.width as usize, info.height as usize, values))
 }

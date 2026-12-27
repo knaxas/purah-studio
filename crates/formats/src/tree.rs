@@ -3,8 +3,10 @@
 use std::{collections::BTreeSet, rc::Rc};
 
 use crate::{
-    Error, Result, ainb, asb, baev, bfres, evfl,
-    text::{Doc, Kind, parse_f32, parse_int, write_f32},
+    Error, Result, ainb, asb, baev, bfres,
+    bytes::Reader,
+    cai, evfl, fcpx, flyt, havok, invalid, save,
+    text::{Doc, Kind, parse_f32, parse_hex, parse_int, write_f32, write_hex},
 };
 
 #[derive(Clone, Debug)]
@@ -15,6 +17,22 @@ pub enum Slot {
     /// Wert für „wahr“, der ist je nach Format anders
     Bool(u32),
     Text,
+    /// Ganze Zahl mit so vielen Bytes und ob sie negativ sein kann
+    Int(usize, bool),
+    /// Ja/Nein in einem Byte
+    Flag,
+    Half,
+    Hex(usize),
+    /// Text an Ort und Stelle, länger als das geht nicht
+    Fit(usize),
+    /// Text mit zwei Bytes pro Zeichen
+    Wide,
+    /// Das Gleiche mit zwei Bytes pro Zeichen, zählt Zeichen
+    FitWide(usize),
+    /// Einzelnes Bit
+    Bit(usize),
+    /// Prüfsumme von einem Namen
+    Hash,
     /// u16-Verweis auf einen Namen, `-` heißt keiner
     Link(Rc<Vec<String>>),
 }
@@ -39,6 +57,10 @@ impl Node {
         Self::Leaf(Doc::string(text), Some((at, Slot::Text)))
     }
 
+    pub fn wide(at: usize, text: impl Into<String>) -> Self {
+        Self::Leaf(Doc::string(text), Some((at, Slot::Wide)))
+    }
+
     pub fn u32(at: usize, v: u32) -> Self {
         Self::Leaf(Doc::plain(v), Some((at, Slot::U32)))
     }
@@ -49,6 +71,70 @@ impl Node {
 
     pub fn f32(at: usize, v: u32) -> Self {
         Self::Leaf(write_f32(f32::from_bits(v)), Some((at, Slot::F32)))
+    }
+
+    pub fn int(at: usize, size: usize, signed: bool, r: Reader<'_>) -> Result<Self> {
+        let text = match (size, signed) {
+            (1, false) => r.u8(at)?.to_string(),
+            (1, true) => (r.u8(at)? as i8).to_string(),
+            (2, false) => r.u16(at)?.to_string(),
+            (2, true) => (r.u16(at)? as i16).to_string(),
+            (4, false) => r.u32(at)?.to_string(),
+            (4, true) => (r.u32(at)? as i32).to_string(),
+            (8, false) => r.u64(at)?.to_string(),
+            (8, true) => (r.u64(at)? as i64).to_string(),
+            _ => return invalid(format!("Unknown number size at byte {at:#x}")),
+        };
+        Ok(Self::Leaf(
+            Doc::plain(text),
+            Some((at, Slot::Int(size, signed))),
+        ))
+    }
+
+    pub fn half(at: usize, v: u16) -> Self {
+        Self::Leaf(
+            write_f32(half::f16::from_bits(v).to_f32()),
+            Some((at, Slot::Half)),
+        )
+    }
+
+    pub fn hex(at: usize, bytes: &[u8]) -> Self {
+        Self::Leaf(
+            Doc::string(write_hex(bytes)),
+            Some((at, Slot::Hex(bytes.len()))),
+        )
+    }
+
+    pub fn byte_bool(at: usize, v: u8) -> Self {
+        match v {
+            0 | 1 => Self::Leaf(Doc::plain(v == 1), Some((at, Slot::Flag))),
+            _ => Self::fixed(v),
+        }
+    }
+
+    /// Text mit fester Länge, `size` zählt die Null am Ende mit
+    pub fn fit(at: usize, size: usize, r: Reader<'_>) -> Result<Self> {
+        let bytes = r.slice(at, size)?;
+        let len = bytes.iter().position(|b| *b == 0).unwrap_or(size);
+        Ok(match std::str::from_utf8(&bytes[..len]) {
+            Ok(text) => Self::Leaf(Doc::string(text), Some((at, Slot::Fit(size)))),
+            Err(_) => Self::fixed("(unreadable)"),
+        })
+    }
+
+    pub fn fit_wide(at: usize, size: usize, r: Reader<'_>) -> Result<Self> {
+        let units = r.slice(at, size * 2)?.as_chunks::<2>().0.iter();
+        let units = units.map(|b| u16::from_le_bytes(*b));
+        let units: Vec<u16> = units.take_while(|u| *u != 0).collect();
+        Ok(match String::from_utf16(&units) {
+            Ok(text) => Self::Leaf(Doc::string(text), Some((at, Slot::FitWide(size)))),
+            Err(_) => Self::fixed("(unreadable)"),
+        })
+    }
+
+    pub fn bit(at: usize, bit: usize, r: Reader<'_>) -> Result<Self> {
+        let on = r.u8(at)? >> bit & 1 == 1;
+        Ok(Self::Leaf(Doc::plain(on), Some((at, Slot::Bit(bit)))))
     }
 
     pub fn bool(at: usize, v: u32, on: u32) -> Self {
@@ -179,6 +265,13 @@ pub enum TreeKind {
     Asb,
     Baev,
     Bfres,
+    Phive,
+    Flyt,
+    Flan,
+    Fcpx,
+    Cai,
+    Star,
+    Save,
 }
 
 pub struct TreeFile {
@@ -193,7 +286,14 @@ impl TreeFile {
             b"BFEVFL\0\0" => TreeKind::Evfl,
             [b'A', b'S', b'B', b' ', ..] => TreeKind::Asb,
             [b'B', b'F', b'F', b'H', ..] => TreeKind::Baev,
+            [b'F', b'L', b'Y', b'T', ..] => TreeKind::Flyt,
+            [b'F', b'L', b'A', b'N', ..] => TreeKind::Flan,
+            [b'F', b'C', b'P', b'X', ..] => TreeKind::Fcpx,
+            b"CmbAct\0\0" => TreeKind::Cai,
+            [b'S', b'T', b'A', b'R', 1, 0, 0, 0] => TreeKind::Star,
+            [4, 3, 2, 1, ..] if save::is_save(data) => TreeKind::Save,
             b"FRES    " => TreeKind::Bfres,
+            b"Phive\0\x01\0" | b"Phive\0\x02\0" => TreeKind::Phive,
             _ => return None,
         };
         // BFFH ist nur eine hülle, drin kann auch physikzeug stecken
@@ -206,18 +306,16 @@ impl TreeFile {
         })
     }
 
+    pub fn has_mesh(&self) -> bool {
+        memchr::memmem::find(&self.data, b"hknpMeshShape\0").is_some()
+    }
+
     pub fn is_editable(&self) -> bool {
         self.kind != TreeKind::Bfres
     }
 
     fn read(&self) -> Result<Node> {
-        match self.kind {
-            TreeKind::Ainb => ainb::read(&self.data),
-            TreeKind::Evfl => evfl::read(&self.data),
-            TreeKind::Asb => asb::read(&self.data),
-            TreeKind::Baev => baev::read(&self.data),
-            TreeKind::Bfres => bfres::read(&self.data),
-        }
+        read(self.kind, &self.data)
     }
 
     pub fn to_text(&self) -> Result<String> {
@@ -225,10 +323,42 @@ impl TreeFile {
     }
 
     pub fn encode(&self, text: &str) -> Result<Vec<u8>> {
-        let doc = Doc::parse(text)?;
+        self.with(&mut Doc::parse(text)?, true)
+    }
+
+    fn with(&self, doc: &mut Doc, may_reshape: bool) -> Result<Vec<u8>> {
+        // die sind so klein, da wird einfach alles neu geschrieben
+        match self.kind {
+            TreeKind::Fcpx => return fcpx::build(&self.data, doc),
+            TreeKind::Cai => return cai::build(&self.data, doc),
+            TreeKind::Star => return cai::build_names(&self.data, doc),
+            _ => {}
+        }
         let node = self.read()?;
         let mut changes = Vec::new();
-        node.changes(&doc, &mut changes)?;
+        if let Err(e) = node.changes(doc, &mut changes) {
+            let kind = self.kind;
+            let reshape = match kind {
+                TreeKind::Flyt => flyt::reshape,
+                TreeKind::Flan => flyt::reshape_animation,
+                TreeKind::Save => save::reshape,
+                _ => {
+                    return match kind {
+                        TreeKind::Baev => baev::build(&self.data, doc),
+                        _ => Err(e),
+                    };
+                }
+            };
+            if !may_reshape {
+                return Err(e);
+            }
+            let data = reshape(&self.data, doc)?;
+            return Self { kind, data }.with(doc, false);
+        }
+        if matches!(self.kind, TreeKind::Flyt | TreeKind::Flan) {
+            // neue texte verschieben alles dahinter
+            changes.sort_by_key(|c| std::cmp::Reverse(c.0));
+        }
         let mut data = self.data.clone();
         for (at, slot, doc) in changes {
             let word = match slot {
@@ -240,6 +370,77 @@ impl TreeFile {
                     Kind::Scalar { text, .. } if text == "false" => 0,
                     _ => return doc.error("true or false is expected here"),
                 },
+                Slot::Int(size, signed) => {
+                    let value: i128 = parse_int(doc)?;
+                    let bits = *size as u32 * 8;
+                    let (low, high) = match signed {
+                        true => (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1),
+                        false => (0, (1i128 << bits) - 1),
+                    };
+                    if !(low..=high).contains(&value) {
+                        return doc.error(format!("Only {low} to {high} fits here"));
+                    }
+                    data[at..at + size].copy_from_slice(&value.to_le_bytes()[..*size]);
+                    continue;
+                }
+                Slot::Flag => {
+                    data[at] = match &doc.kind {
+                        Kind::Scalar { text, .. } if text == "true" => 1,
+                        Kind::Scalar { text, .. } if text == "false" => 0,
+                        _ => return doc.error("true or false is expected here"),
+                    };
+                    continue;
+                }
+                Slot::Half => {
+                    let value = half::f16::from_f32(parse_f32(doc)?);
+                    data[at..at + 2].copy_from_slice(&value.to_le_bytes());
+                    continue;
+                }
+                Slot::Hex(size) => {
+                    let bytes = parse_hex(doc)?;
+                    if bytes.len() != *size {
+                        return doc.error(format!("Exactly {} characters go here", size * 2));
+                    }
+                    data[at..at + size].copy_from_slice(&bytes);
+                    continue;
+                }
+                Slot::Fit(size) => {
+                    let Kind::Scalar { text, .. } = &doc.kind else {
+                        return doc.error("A text is expected here");
+                    };
+                    if text.len() >= *size || text.contains('\0') {
+                        return doc.error(format!("Only {} characters fit here", size - 1));
+                    }
+                    data[at..at + size].fill(0);
+                    data[at..at + text.len()].copy_from_slice(text.as_bytes());
+                    continue;
+                }
+                Slot::FitWide(size) => {
+                    let Kind::Scalar { text, .. } = &doc.kind else {
+                        return doc.error("A text is expected here");
+                    };
+                    if text.encode_utf16().count() >= *size || text.contains('\0') {
+                        return doc.error(format!("Only {} characters fit here", size - 1));
+                    }
+                    data[at..at + size * 2].fill(0);
+                    let bytes = text.encode_utf16().flat_map(u16::to_le_bytes);
+                    for (to, byte) in data[at..].iter_mut().zip(bytes) {
+                        *to = byte;
+                    }
+                    continue;
+                }
+                Slot::Bit(bit) => {
+                    let Kind::Scalar { text, .. } = &doc.kind else {
+                        return doc.error("true or false is expected here");
+                    };
+                    match text.as_str() {
+                        "true" => data[at] |= 1 << bit,
+                        "false" => data[at] &= !(1 << bit),
+                        _ => return doc.error("true or false is expected here"),
+                    }
+                    continue;
+                }
+                Slot::Hash => save::number(doc)?,
                 Slot::Link(names) => {
                     let Kind::Scalar { text, .. } = &doc.kind else {
                         return doc.error("A name is expected here");
@@ -254,14 +455,25 @@ impl TreeFile {
                     data[at..at + 2].copy_from_slice(&index.to_le_bytes());
                     continue;
                 }
-                Slot::Text => {
+                Slot::Text | Slot::Wide => {
                     let Kind::Scalar { text, .. } = &doc.kind else {
                         return doc.error("A text is expected here");
                     };
-                    if text.contains('\0') {
+                    if text.contains('\0') && !matches!(slot, Slot::Wide) {
                         return doc.error("Null characters do not work here");
                     }
                     match self.kind {
+                        TreeKind::Flyt => {
+                            flyt::add_text(&mut data, at, text, matches!(slot, Slot::Wide))?;
+                        }
+                        TreeKind::Phive
+                        | TreeKind::Flan
+                        | TreeKind::Fcpx
+                        | TreeKind::Cai
+                        | TreeKind::Star
+                        | TreeKind::Save => {
+                            return doc.error("This text cannot change here");
+                        }
                         TreeKind::Ainb | TreeKind::Asb => add_pool_text(&mut data, at, text)?,
                         TreeKind::Evfl => evfl::add_text(&mut data, at, text)?,
                         TreeKind::Baev => baev::add_text(&mut data, at, text)?,
@@ -274,6 +486,27 @@ impl TreeFile {
         }
         Ok(data)
     }
+}
+
+fn read(kind: TreeKind, data: &[u8]) -> Result<Node> {
+    match kind {
+        TreeKind::Ainb => ainb::read(data),
+        TreeKind::Evfl => evfl::read(data),
+        TreeKind::Asb => asb::read(data),
+        TreeKind::Baev => baev::read(data),
+        TreeKind::Bfres => bfres::read(data),
+        TreeKind::Phive => havok::read(data),
+        TreeKind::Flyt => flyt::read(data),
+        TreeKind::Flan => flyt::read_animation(data),
+        TreeKind::Fcpx => fcpx::read(data),
+        TreeKind::Cai => cai::read(data),
+        TreeKind::Star => cai::read_names(data),
+        TreeKind::Save => save::read(data),
+    }
+}
+
+pub fn document(kind: TreeKind, data: &[u8]) -> Result<Doc> {
+    Ok(read(kind, data)?.doc())
 }
 
 /// AINB und ASB: Der Textbereich ist immer der letzte, neue Texte kommen einfach hinten dran.

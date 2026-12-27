@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use eframe::egui::{Key, Modifiers, accesskit::Role, vec2};
+use eframe::egui::{Event, Key, Modifiers, PointerButton, accesskit::Role, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use project::{Game, GamePath, ModKind, Settings, SetupStep, Workspace, create_mod};
 use purah_studio::App;
@@ -93,7 +93,6 @@ fn configure(config: &Path, root: Option<(&Path, &str)>) {
         ..Default::default()
     };
     if let Some((root, version)) = root {
-        settings.template = Some(root.join("sample"));
         settings.add_game(Game {
             version: version.into(),
             build_id: "x".into(),
@@ -341,7 +340,8 @@ fn code_help_symbols_and_hooks() {
     let Some(root) = dumps() else { return };
     let dir = tempfile::Builder::new().prefix("Möd ").tempdir().unwrap();
     configure(dir.path(), Some((&root, "1.0.0")));
-    let template = root.join("sample");
+    let template = dir.path().join("Vorlage");
+    project::unpack_template(&template).unwrap();
     let project = create_mod(dir.path(), "Help", ModKind::Exefs, Some(&template)).unwrap();
     let main = project.root.join("code/source/program/main.cpp");
     let mut w = window(dir.path());
@@ -366,6 +366,53 @@ fn code_help_symbols_and_hooks() {
         "{}",
         &saved[saved.len() - 80..]
     );
+
+    let code = |w: &mut Window| {
+        key(w, CTRL, Key::S);
+        wait_idle(w);
+        fs::read_to_string(&main).unwrap()
+    };
+    key(&mut w, CTRL, Key::End);
+    text(&mut w, "\nvoid  Rufe() {   Probe(");
+    wait_for(&mut w, "Probe()");
+    text(&mut w, "); Probe(); Probe();}");
+    for _ in 0..4 {
+        key(&mut w, Modifiers::NONE, Key::ArrowLeft);
+    }
+    key(&mut w, Modifiers::NONE, Key::F2);
+    w.get_by_label("New name for Probe").focus();
+    w.step();
+    key(&mut w, CTRL, Key::A);
+    text(&mut w, "Neuling");
+    click(&mut w, "Rename");
+    wait_for(&mut w, "Changed 4 places in 1 files");
+    let new = code(&mut w);
+    assert_eq!(new.matches("Neuling").count(), 4);
+    assert!(!new.contains("Probe("), "{new}");
+    key(&mut w, Modifiers::ALT | Modifiers::SHIFT, Key::F);
+    wait(&mut w, "formatiert", |w| {
+        let old = "Changed 4 places in 1 files";
+        w.query_by_label_contains("Changed ").is_some() && w.query_by_label(old).is_none()
+    });
+    assert!(!code(&mut w).contains("void  Rufe"));
+    key(&mut w, CTRL, Key::Z);
+    assert!(code(&mut w).contains("void  Rufe"));
+    key(&mut w, CTRL, Key::End);
+    text(&mut w, "\nint Kaputt() { return 1 }");
+    key(&mut w, Modifiers::NONE, Key::ArrowLeft);
+    // bis clangd den fehler kennt, dauert es kurz
+    let start = Instant::now();
+    while w.query_by_label_contains("insert ';'").is_none() {
+        assert!(start.elapsed() < Duration::from_secs(60), "keine Korrektur");
+        key(&mut w, CTRL, Key::Period);
+        for _ in 0..30 {
+            thread::sleep(Duration::from_millis(10));
+            w.step();
+        }
+    }
+    w.get_by_label_contains("insert ';'").click();
+    wait_for(&mut w, "Changed 1 places in 1 files");
+    assert!(code(&mut w).contains("return 1;"));
 
     key(&mut w, CTRL, Key::T);
     wait_for(&mut w, "symbols, ");
@@ -462,7 +509,7 @@ fn pictures_sounds_and_ai_files() {
     wait_idle(&mut w);
     let ctx = w.ctx.clone();
     assert!(w.state_mut().as_mut().unwrap().drop_file(&ctx, &png));
-    wait_for(&mut w, "Replaced");
+    wait_for(&mut w, "Changed");
     assert!(!own.join(picture).exists());
 
     // absturz mit ungespeichertem bild
@@ -493,7 +540,7 @@ fn pictures_sounds_and_ai_files() {
     wait_for(&mut w, "DSP-ADPCM");
     let ctx = w.ctx.clone();
     assert!(w.state_mut().as_mut().unwrap().drop_file(&ctx, &wav));
-    wait_for(&mut w, "Replaced");
+    wait_for(&mut w, "Changed");
     key(&mut w, CTRL, Key::S);
     wait_idle(&mut w);
     let saved = Sound::open(&fs::read(own.join(sound)).unwrap()).unwrap();
@@ -505,6 +552,198 @@ fn pictures_sounds_and_ai_files() {
     wait_for(&mut w, "AINB");
     show(&mut w, "Model/Animal_Sunazarashi_2_Animation.anim.bfres.zs");
     wait_for(&mut w, "only be viewed");
+}
+
+/// Modell ansehen, Netze aus einer glTF-Datei einsetzen und speichern
+#[test]
+fn models_can_be_viewed_and_replaced() {
+    use model::{Model, gltf};
+    let Some(root) = dumps() else { return };
+    if model::unpack::program().is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    configure(dir.path(), Some((&root, "1.2.1")));
+    let project = create_mod(dir.path(), "Test", ModKind::Romfs, None).unwrap();
+    let path = "Model/Animal_Bass.Bass.bfres.mc";
+    let data = fs::read(root.join("Dump_1.2.1/romfs").join(path)).unwrap();
+    let old = Model::open(&data).unwrap().remove(0);
+    let glb = dir.path().join("fisch.glb");
+    fs::write(&glb, gltf::export(&old, &[], |_| None).unwrap()).unwrap();
+
+    let mut w = window(dir.path());
+    open(&mut w, &project.root);
+    let ctx = w.ctx.clone();
+    w.state_mut().as_mut().unwrap().open_game(&ctx, path);
+    wait_idle(&mut w);
+    wait_for(&mut w, "Shader parameters");
+    wait_for(&mut w, "p_const_color0");
+    assert!(w.state_mut().as_mut().unwrap().drop_file(&ctx, &glb));
+    wait_for(&mut w, "Replaced");
+    wait_idle(&mut w);
+    key(&mut w, CTRL, Key::S);
+    wait_idle(&mut w);
+    let new = fs::read(project.root.join("romfs").join(path)).unwrap();
+    let new = Model::open(&new).unwrap().remove(0);
+    for (a, b) in old.shapes.iter().zip(&new.shapes) {
+        assert_eq!(old.triangles(a, 0).unwrap(), new.triangles(b, 0).unwrap());
+    }
+}
+
+/// Kartenteil laden, Objekt suchen, kopieren, in 3D ansehen und speichern
+#[test]
+fn the_map_can_be_edited() {
+    let Some(root) = dumps() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    configure(dir.path(), Some((&root, "1.2.1")));
+    let project = create_mod(dir.path(), "Test", ModKind::Romfs, None).unwrap();
+    let mut w = window(dir.path());
+    open(&mut w, &project.root);
+    let ctx = w.ctx.clone();
+    let path = "Banc/MainField/G-5_Dynamic.bcett.byml.zs";
+    w.state_mut().as_mut().unwrap().open_map(&ctx, path);
+    wait_idle(&mut w);
+    wait_for(&mut w, "2652 objects");
+    w.get_by_role_and_label(Role::TextInput, "Find").focus();
+    w.step();
+    text(&mut w, "Animal_Bull_A");
+    key(&mut w, Modifiers::NONE, Key::Enter);
+    wait_for(&mut w, "Rotation °");
+    click(&mut w, "Duplicate");
+    wait_for(&mut w, "2653 objects");
+    click(&mut w, "3D");
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(1500) {
+        thread::sleep(Duration::from_millis(20));
+        w.step();
+    }
+    click(&mut w, "Save map");
+    wait_for(&mut w, "files saved");
+    assert!(project.root.join("romfs").join(path).is_file());
+
+    click(&mut w, "From above");
+    click(&mut w, "Shape the ground");
+    let press = |w: &mut Window| {
+        let pos = w.ctx.content_rect().center();
+        w.event(Event::PointerMoved(pos));
+        w.step();
+        for pressed in [true, false] {
+            w.event(Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            w.step();
+        }
+    };
+    press(&mut w);
+    wait_for(&mut w, "Height ");
+    w.get_by_role_and_label(Role::ComboBox, "Tool").click();
+    w.step();
+    wait_for(&mut w, "Raise or lower");
+    click(&mut w, "Raise or lower");
+    press(&mut w);
+    wait_for(&mut w, "files changed");
+    let tiles = project.root.join("romfs/TerrainArc/MainField");
+    assert!(fs::read_dir(&tiles).unwrap().count() >= 8);
+    click(&mut w, "Take back");
+    wait_for(&mut w, "Taken back");
+    assert_eq!(fs::read_dir(&tiles).unwrap().count(), 0);
+}
+
+/// Knoten verdoppeln, der Text muss mitziehen, und gespeichert wird die neue Datei.
+#[test]
+fn nodes_can_be_edited() {
+    let Some(root) = dumps() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    configure(dir.path(), Some((&root, "1.2.1")));
+    let project = create_mod(dir.path(), "Test", ModKind::Romfs, None).unwrap();
+    let mut w = window(dir.path());
+    open(&mut w, &project.root);
+    let ctx = w.ctx.clone();
+    // namen aus dem spiel können japanisch sein, und systemschriften gibt es im test nicht
+    ctx.set_missing_glyph_policy(eframe::egui::epaint::text::MissingGlyphPolicy::Tofu);
+    let path =
+        "Pack/Actor/Enemy_Bokoblin_Junior.pack.zs//AI/EnemyBase_FrozenInIce.actionseq.root.ainb";
+    w.state_mut().as_mut().unwrap().open_game(&ctx, path);
+    wait_idle(&mut w);
+    wait_for(&mut w, "Nodes");
+    click(&mut w, "Nodes");
+    let count = |w: &Window| -> usize {
+        let shown = |n: &usize| w.query_by_label(&format!("{n} nodes")).is_some();
+        (0..2000).find(shown).unwrap()
+    };
+    let before = count(&w);
+    w.get_by_role_and_label(Role::TextInput, "Find node")
+        .focus();
+    w.step();
+    text(&mut w, "0");
+    key(&mut w, Modifiers::NONE, Key::Enter);
+    wait_for(&mut w, "Duplicate");
+    click(&mut w, "Duplicate");
+    w.step();
+    assert_eq!(count(&w), before + 1);
+    key(&mut w, Modifiers::CTRL, Key::S);
+    wait_idle(&mut w);
+    let pack = project
+        .root
+        .join("romfs/Pack/Actor/Enemy_Bokoblin_Junior.pack.zs");
+    assert!(pack.is_file());
+}
+
+/// Kollision, Effektliste und Schriften: ansehen, ändern, speichern
+#[test]
+fn collisions_links_and_fonts() {
+    use formats::xlink::XLink;
+    let Some(root) = dumps() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    configure(dir.path(), Some((&root, "1.2.1")));
+    let project = create_mod(dir.path(), "Test", ModKind::Romfs, None).unwrap();
+    let mut w = window(dir.path());
+    open(&mut w, &project.root);
+    let ctx = w.ctx.clone();
+    ctx.set_missing_glyph_policy(eframe::egui::epaint::text::MissingGlyphPolicy::Tofu);
+    let show = |w: &mut Window, path: &str| {
+        w.state_mut().as_mut().unwrap().open_game(&ctx, path);
+        wait_idle(w);
+    };
+    let shapes = root.join("Dump_1.2.1/romfs/Phive/Shape/Dcc");
+    let mut shapes: Vec<_> = fs::read_dir(shapes).unwrap().flatten().collect();
+    shapes.sort_by_key(|e| e.file_name());
+    let shape = shapes[0].file_name().into_string().unwrap();
+    show(&mut w, &format!("Phive/Shape/Dcc/{shape}"));
+    wait_for(&mut w, "3D view");
+    click(&mut w, "3D view");
+    wait_for(&mut w, "Replace from glTF …");
+
+    show(&mut w, "ELink2/elink2.Product.110.belnk.zs");
+    wait_for(&mut w, "Choose an entry on the left.");
+    w.get_by_role_and_label(Role::TextInput, "Filter by actor name")
+        .focus();
+    w.step();
+    text(&mut w, "Accessory_Battery");
+    wait_for(&mut w, "Accessory_Battery");
+    click(&mut w, "Accessory_Battery");
+    wait_for(&mut w, "Copy for another actor …");
+    click(&mut w, "Copy for another actor …");
+    fill(&mut w, "Name of the new actor", "Ganz_Neuer_Actor");
+    click(&mut w, "Add");
+    wait_for(&mut w, "Added");
+    key(&mut w, CTRL, Key::S);
+    wait_idle(&mut w);
+    let file = project
+        .root
+        .join("romfs/ELink2/elink2.Product.110.belnk.zs");
+    let game = project::Workspace::open(&root.join("Dump_1.2.1/romfs"), None).unwrap();
+    let data = game.dictionaries.decompress(&fs::read(file).unwrap());
+    let data = data.unwrap();
+    let link = XLink::open(&data).unwrap();
+    let (new, old) = (
+        link.find("Ganz_Neuer_Actor").unwrap(),
+        link.find("Accessory_Battery").unwrap(),
+    );
+    assert_eq!(link.to_text(new).unwrap(), link.to_text(old).unwrap());
 }
 
 /// Jedes Kapitel einmal zeichnen, ein Beispiel einsetzen und speichern.
@@ -531,7 +770,7 @@ fn documentation_puts_examples_into_the_mod() {
     w.step();
     w.step();
     w.get_by_label("What is a mod?");
-    for _ in 1..24 {
+    for _ in 1..26 {
         let next = w.query_all_by_label_contains("Next: ").next();
         let next = next.expect("letztes Kapitel zu früh");
         next.click_accesskit();
@@ -588,4 +827,192 @@ fn text_into(w: &mut Window, value: &str) {
     w.step();
     text(w, value);
     w.step();
+}
+
+fn fill(w: &mut Window, label: &str, value: &str) {
+    w.get_by_role_and_label(Role::TextInput, label).focus();
+    w.step();
+    key(w, CTRL, Key::A);
+    text(w, value);
+    w.step();
+}
+
+/// Neuer Actor, Wert im Formular ändern, Massenänderung und Prüfung
+#[test]
+fn workshop_creates_and_changes_actors() {
+    let Some(root) = dumps() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    configure(dir.path(), Some((&root, "1.2.1")));
+    let project = create_mod(dir.path(), "Test", ModKind::Romfs, None).unwrap();
+    let mut w = window(dir.path());
+    open(&mut w, &project.root);
+    click(&mut w, "Workshop");
+    click(&mut w, "New actor");
+    for _ in 0..30 {
+        w.step();
+    }
+    fill(&mut w, "Copy of", "Item_Fruit_A");
+    fill(&mut w, "New name", "Purah_Apfel");
+    fill(&mut w, "Shown name", "Purahs Apfel");
+    click(&mut w, "Create actor");
+    wait_idle(&mut w);
+    wait_for(&mut w, "New actor: done");
+    let dump = root.join("Dump_1.2.1/romfs");
+    let ws = Workspace::open(&dump, Some(project.root.join("romfs"))).unwrap();
+    let info = ws.read_byml(&ws.table("ActorInfo").unwrap()).unwrap();
+    assert!(info.to_text().contains("ActorName: Purah_Apfel\n"));
+
+    fill(&mut w, "Actor", "Purah_Apfel");
+    click(&mut w, "Show values");
+    wait_idle(&mut w);
+    wait_for(&mut w, "Table PouchActorInfo");
+    fill(&mut w, "Filter", "buyingprice");
+    w.get_by_role_and_label(Role::SpinButton, "BuyingPrice")
+        .click();
+    w.step();
+    w.step();
+    key(&mut w, CTRL, Key::A);
+    text(&mut w, "777");
+    key(&mut w, Modifiers::NONE, Key::Enter);
+    click(&mut w, "Save values");
+    wait_idle(&mut w);
+    let pouch = ws.read_byml(&ws.table("PouchActorInfo").unwrap()).unwrap();
+    assert!(pouch.to_text().contains("BuyingPrice: 777\n"));
+    assert_eq!(ws.check().unwrap(), Vec::<String>::new());
+}
+
+/// Patches und Cheats landen im fertigen Mod, und in ein Menü kommt ein neues Bild.
+#[test]
+fn patches_cheats_and_new_pictures() {
+    let Some(root) = dumps() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    configure(dir.path(), Some((&root, "1.0.0")));
+    let project = create_mod(dir.path(), "Test", ModKind::Romfs, None).unwrap();
+    let mut w = window(dir.path());
+    open(&mut w, &project.root);
+    w.get_by_role_and_label(Role::Button, "Mod").click();
+    w.step();
+    w.step();
+    click(&mut w, "Cheats …");
+    wait_idle(&mut w);
+    w.get_by_role_and_label(Role::Button, "Mod").click();
+    w.step();
+    w.step();
+    click(&mut w, "Patches …");
+    wait_idle(&mut w);
+    key(&mut w, CTRL, Key::End);
+    text(&mut w, "\n009D1D2C nop\n");
+    key(&mut w, CTRL, Key::S);
+    wait_idle(&mut w);
+
+    let archive = "UI/LayoutArchive/Boot.Product.100.Nin_NX_NVN.blarc.zs";
+    let ctx = w.ctx.clone();
+    let pictures = format!("{archive}//timg/__Combined.bntx");
+    w.state_mut().as_mut().unwrap().open_game(&ctx, &pictures);
+    wait_idle(&mut w);
+    wait_for(&mut w, "Add copy");
+    fill(&mut w, "New name", "Mine_00^s");
+    click(&mut w, "Add copy");
+    wait_for(&mut w, "Changed");
+    wait_idle(&mut w);
+    key(&mut w, CTRL, Key::S);
+    wait_idle(&mut w);
+    let game = Workspace::open(
+        &root.join("Dump_1.0.0/romfs"),
+        Some(project.root.join("romfs")),
+    )
+    .unwrap();
+    let data = game.read(&GamePath(pictures)).unwrap();
+    let names = media::texture::Textures::open(&data).unwrap().list;
+    assert_eq!(names.last().unwrap().name, "Mine_00^s");
+
+    key(&mut w, CTRL | Modifiers::SHIFT, Key::B);
+    wait_idle(&mut w);
+    wait_for(&mut w, "Done in");
+    let dist = project.dist();
+    let ids: Vec<_> = project::index(&dist).unwrap();
+    assert!(
+        ids.contains(&"cheats/082CE09B06E33A12.txt".into()),
+        "{ids:?}"
+    );
+    let patch = "exefs/9B4E43650501A4D4489B4BBFDB740F26AF3CF850.ips";
+    let patch = fs::read(dist.join(patch)).unwrap();
+    assert_eq!(
+        patch[5..15],
+        [0, 0x9d, 0x1e, 0x2c, 0, 4, 0x1f, 0x20, 3, 0xd5]
+    );
+}
+
+/// Nur angeschaute Dateien teilen sich einen Reiter, und Treffer führen zur Datei.
+#[test]
+fn tabs_do_not_pile_up_and_results_are_links() {
+    let Some(root) = dumps() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    configure(dir.path(), Some((&root, "1.0.0")));
+    let project = create_mod(dir.path(), "Test", ModKind::Romfs, None).unwrap();
+    let mut w = window(dir.path());
+    open(&mut w, &project.root);
+    let files = ["eins.txt", "zwei.txt", "drei.txt", "vier.txt"].map(|n| project.root.join(n));
+    for file in &files {
+        fs::write(file, "hallo\n").unwrap();
+    }
+    let has = |w: &Window, name: &str| w.query_by_role_and_label(Role::Tab, name).is_some();
+    open(&mut w, &files[0]);
+    open(&mut w, &files[1]);
+    assert!(!has(&w, "eins.txt") && has(&w, "zwei.txt"));
+    // bearbeitet bleibt, auch nach dem speichern
+    key(&mut w, CTRL, Key::End);
+    text(&mut w, "x");
+    key(&mut w, CTRL, Key::S);
+    wait_idle(&mut w);
+    open(&mut w, &files[2]);
+    w.get_by_role_and_label(Role::Tab, "drei.txt")
+        .click_secondary();
+    w.step();
+    w.step();
+    click(&mut w, "Pin");
+    open(&mut w, &files[3]);
+    open(&mut w, &files[0]);
+    assert!(has(&w, "zwei.txt") && has(&w, "• drei.txt") && has(&w, "eins.txt"));
+    assert!(!has(&w, "vier.txt"));
+
+    click(&mut w, "Workshop");
+    click(&mut w, "Where is it used?");
+    for _ in 0..30 {
+        w.step();
+    }
+    fill(&mut w, "Name", "Weapon_Sword_002");
+    fill(&mut w, "Only in", "Pack/Actor/Weapon_Sword_002.pack");
+    click(&mut w, "Find uses");
+    wait_idle(&mut w);
+    wait_for(&mut w, "Uses: done");
+    w.step();
+    let tab = w.get_by_role_and_label(Role::Tab, "Uses").rect();
+    // erste zeile ist die anzahl, die zweite leer, die dritte der erste treffer
+    let at = tab.left_bottom() + vec2(120.0, 45.0);
+    // unter windows sind beim strg-drücken immer beide gesetzt
+    let held = CTRL | Modifiers::COMMAND;
+    w.event(Event::ModifiersChanged(held));
+    w.event(Event::PointerMoved(at));
+    w.step();
+    for pressed in [true, false] {
+        w.event(Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: held,
+        });
+        w.step();
+    }
+    w.event(Event::ModifiersChanged(Modifiers::NONE));
+    w.step();
+    w.step();
+    wait_idle(&mut w);
+    assert!(has(&w, "Uses"), "Trefferliste weg");
+    assert!(!has(&w, "eins.txt"), "Klick kam nicht an");
+    let mut tabs = w.query_all_by(|n| {
+        let label = n.label().unwrap_or_default();
+        n.role() == Role::Tab && label.ends_with(".bgyml")
+    });
+    assert!(tabs.next().is_some() && tabs.next().is_none());
 }

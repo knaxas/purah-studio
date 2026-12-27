@@ -4,8 +4,9 @@
 #include "game.hpp"
 #include "input.hpp"
 #include "draw.hpp"
+#include "world.hpp"
 
-// Starting point for new mods, TotK 1.0.0 only.
+// Starting point for new mods, for TotK 1.0.0 and 1.2.1.
 // Three functions matter: OnCalc, OnInput and OnDraw. The rest just hooks them up.
 // Logging.Log(...) ends up in the Ryujinx log.
 // As a demo, L3 + R3 toggles a little box with Link's position.
@@ -74,6 +75,11 @@ extern "C" void exl_main(void* x0, void* x1) {
     /* Setup hooking environment. */
     exl::hook::Initialize();
 
+    if (totk::Version() == totk::GameVersion::Unknown) {
+        Logging.Log(TAG "this game version is not supported, the mod stays off");
+        return;
+    }
+
     FrameworkProcCalc::InstallAtOffset(totk::sym::Framework_procCalc);
 
     input::SetListener(OnInput);
@@ -82,7 +88,7 @@ extern "C" void exl_main(void* x0, void* x1) {
     draw::SetDrawCallback(OnDraw);
     draw::InstallHooks();
 
-    Logging.Log(TAG "module loaded (TotK 1.0.0)");
+    Logging.Log(TAG "module loaded (TotK %s)", totk::Version() == totk::GameVersion::V121 ? "1.2.1" : "1.0.0");
 }
 
 extern "C" NORETURN void exl_exception_entry() {

@@ -1,4 +1,16 @@
-# Reverse-engineering notes (TotK 1.0.0)
+# Reverse-engineering notes (TotK 1.0.0 and 1.2.1)
+
+Everything below is 1.0.0 unless it says something else.
+
+## What is different in 1.2.1
+Build id `9B4E43650501A4D4489B4BBFDB740F26AF3CF850`. Not played yet, only compared in the code.
+- All addresses, both columns are in `totk.hpp`. Most were found twice: in lotuskit and by matching the code.
+- `BaseProc` is 8 bytes bigger, so everything in `ActorBase` from the name on moves by 8
+  (name 0x218, components 0x228, position 0x2B4, rotation 0x2C0).
+- `PreActor` has its actor at 0x20 instead of 0x60.
+- Player component 0x75: the stamina part starts at 0x1388 instead of 0x1358.
+- `Inline_StealHeap`: the heap is in x22 instead of x19.
+- The life component 0x5f and the list of the pause manager are the same.
 
 Main NSO build id `082CE09B06E33A123CB1E2770F5F9147709033DB`. All addresses are module offsets.
 Image base in Ghidra is 0.

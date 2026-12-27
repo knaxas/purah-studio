@@ -15,7 +15,7 @@ uintptr_t Follow(uintptr_t address) {
 
 ```cpp top
 uintptr_t WorldManager() {
-    const uintptr_t world = Follow(totk::Resolve<uintptr_t>(0x045f4ba8));
+    const uintptr_t world = Follow(totk::Resolve<uintptr_t>(totk::sym::WorldMgr_sInstance));
     return totk::IsReadable(reinterpret_cast<void*>(world), 0x2390) ? world : 0;
 }
 ```
@@ -33,12 +33,12 @@ uintptr_t WorldManager() {
 ```cpp top
 void SetWeather(u32 weather) {
     const uintptr_t world = WorldManager();
-    if (world != 0) totk::Resolve<void (*)(uintptr_t, u32, u32)>(0x01da88a4)(world, weather, 1);
+    if (world != 0) totk::Resolve<void (*)(uintptr_t, u32, u32)>(totk::sym::WorldMgr_setWeather)(world, weather, 1);
 }
 
 void ResetWeather() {
     const uintptr_t world = WorldManager();
-    if (world != 0) totk::Resolve<void (*)(uintptr_t, u32)>(0x01da89b4)(world, 1);
+    if (world != 0) totk::Resolve<void (*)(uintptr_t, u32)>(totk::sym::WorldMgr_resetWeather)(world, 1);
 }
 ```
 

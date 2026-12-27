@@ -55,4 +55,6 @@ Ghidra can turn the game's program back into something that looks like C++. You 
 
 ## Watching the game while it runs
 
-Under **Debugger (GDB)** in the Testing tab you can pause the game, stop at an address and look at the values there. In Ryujinx you have to turn on the GDB stub first, in the settings under Debug.
+Under **Debugger (GDB)** in the Testing tab you can pause the game, stop at an address, go on step by step and look at the registers and the memory. A breakpoint can have a condition, and you can watch values while the game runs. In Ryujinx you have to turn on the GDB stub first, in the settings under Debug.
+
+For a change of only one or two instructions you don't need a hook, see {{link patches}}.

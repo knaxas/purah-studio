@@ -18,7 +18,7 @@ Look at the **Output** tab. Red lines are errors. **Click the first one** and th
 ## The build works, but nothing happens in the game
 
 1. Did you restart the game after F5? Mods are only loaded at the start.
-2. Is the right version running? Code mods only work with the version they were made for. The template and Easy mode need 1.0.0.
+2. Is the right version running? Code mods only work with the version they were made for. The template and Easy mode need 1.0.0 or 1.2.1. On any other version the mod stays off and says so in the log.
 3. Is the right emulator ticked in the **Mod** menu under "F5 copies to"?
 4. Is the mod turned off in the emulator? The editor can't see that.
 5. Do you have several mods that change the same file? The **Testing** tab lists them under "Installed mods".

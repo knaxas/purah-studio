@@ -129,6 +129,12 @@ const FILES: &[File] = &[
         include_str!("../docs/advanced.md"),
     ),
     (
+        "patches",
+        Track::Totk,
+        "Write TotK code",
+        include_str!("../docs/patches.md"),
+    ),
+    (
         "files",
         Track::Totk,
         "Without code",
@@ -139,6 +145,12 @@ const FILES: &[File] = &[
         Track::Totk,
         "Without code",
         include_str!("../docs/media.md"),
+    ),
+    (
+        "worldmap",
+        Track::Totk,
+        "Without code",
+        include_str!("../docs/worldmap.md"),
     ),
     (
         "formats",
@@ -890,12 +902,13 @@ mod tests {
     /// Alles, was man per Knopf in seine main.cpp setzen kann, muss zusammen bauen.
     #[test]
     fn examples_compile() {
-        let Some(root) = std::env::var_os("PURAH_TEST_DUMPS") else {
-            eprintln!("übersprungen: PURAH_TEST_DUMPS ist nicht gesetzt");
+        if !std::path::Path::new("C:/devkitPro/msys2").is_dir() {
+            eprintln!("übersprungen: devkitPro fehlt");
             return;
-        };
-        let template = std::path::Path::new(&root).join("sample");
+        }
         let dir = tempfile::tempdir().unwrap();
+        let template = dir.path().join("Vorlage");
+        project::unpack_template(&template).unwrap();
         let kind = project::ModKind::Exefs;
         let project = project::create_mod(dir.path(), "Docs", kind, Some(&template)).unwrap();
         let main = project.root.join(project::easy::MAIN);

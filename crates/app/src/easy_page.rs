@@ -111,10 +111,10 @@ impl Easy {
         let targets = shared.targets(&project.root);
         let target = targets.as_ref().and_then(|t| t.first());
         let version = target.map(String::as_str).or(active);
-        if version.is_some_and(|v| v != easy::VERSION) {
+        if version.is_some_and(|v| !easy::VERSIONS.contains(&v)) {
             let text = format!(
-                "These functions only work with game version {}. Your mod is set to {}, you can change that in the Mod menu.",
-                easy::VERSION,
+                "These functions only work with the game versions {}. Your mod is set to {}, you can change that in the Mod menu.",
+                easy::VERSIONS.join(" and "),
                 version.unwrap_or_default()
             );
             ui.colored_label(WARNING, text);
@@ -250,6 +250,7 @@ fn check(unsaved: Option<&str>) -> Result<(), String> {
 
 fn card(ui: &mut Ui, added: &Added, values: &mut [Value], removing: bool) -> Option<Action> {
     let mut action = None;
+    let shown = values.to_vec();
     Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
@@ -271,7 +272,15 @@ fn card(ui: &mut Ui, added: &Added, values: &mut [Value], removing: bool) -> Opt
             ui.colored_label(WARNING, "Changed by hand, edit it in easy.hpp.");
             return;
         }
+        let chosen = |key: &str, all: &[&str]| {
+            let at = recipe.params.iter().position(|p| p.key == key);
+            let value = at.and_then(|i| shown.get(i));
+            matches!(value, Some(Value::Text(t)) if all.contains(&t.as_str()))
+        };
         for (i, (param, value)) in recipe.params.iter().zip(values).enumerate() {
+            if param.only.is_some_and(|(key, all)| !chosen(key, all)) {
+                continue;
+            }
             ui.push_id((added.number, i), |ui| edit(ui, param, value));
         }
     });

@@ -177,7 +177,7 @@ impl File<'_> {
                 let cases = self.ptr(at + 0x18)?;
                 let mut list = Vec::new();
                 for i in 0..usize::from(r.u16(at + 0xa)?) {
-                    let at = cases + i * 16;
+                    let at = cases + i * 8;
                     let mut case = Fields::default();
                     case.add("Value", Node::u32(at, r.u32(at)?));
                     case.add("Next", link(at + 4)?);

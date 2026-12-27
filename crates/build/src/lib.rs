@@ -1,3 +1,6 @@
+pub mod asm;
+pub mod patch;
+
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -5,7 +8,10 @@ use std::{
     time::Duration,
 };
 
-use project::{Mod, Workspace};
+use project::{
+    Mod, Workspace,
+    info::{self, Info},
+};
 use toolchain::{Control, ToolError, build_lock, remove_subst, run_lines};
 
 pub const TITLE_ID: &str = "0100F2C0115B6000";
@@ -69,14 +75,22 @@ pub fn build(
             say(format!("Size table: {change}"));
         }
     }
+    let extras = patch::collect(project).map_err(ToolError::Failed)?;
     let mut targets = options.copy_to.clone();
     if project.has_code() {
         run_script(project, options, control, &mut on_line)?;
     } else {
         assemble_romfs(project).map_err(ToolError::io("dist"))?;
-        if options.ryujinx {
-            targets.extend(ryujinx_mods());
-        }
+    }
+    if options.ryujinx {
+        targets.extend(ryujinx_mods());
+    }
+    for (name, data) in extras {
+        let path = project.dist().join(name);
+        let folder = path.parent().map_or(Ok(()), fs::create_dir_all);
+        folder
+            .and_then(|()| fs::write(&path, data))
+            .map_err(ToolError::io(path.display().to_string()))?;
     }
     for target in targets {
         control.check()?;
@@ -110,9 +124,6 @@ fn run_script(
     );
     if options.clean {
         script += " -Clean";
-    }
-    if options.ryujinx {
-        script += " -Deploy";
     }
     command
         .args([
@@ -261,18 +272,97 @@ pub fn deploy(dist: &Path, mods: &Path, name: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// ZIP mit Atmosphère-Ordnern, zum Entpacken auf die SD-Karte
-pub fn export_zip(project: &Mod, target: &Path) -> io::Result<()> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// Zum Entpacken auf die SD-Karte
+    Atmosphere,
+    /// Zum Entpacken in den Mod-Ordner von Ryujinx, Eden und anderen
+    Emulator,
+    /// Projektordner für TKMM, lässt sich dort öffnen und weitergeben
+    Tkmm,
+}
+
+/// ZIP zum Weitergeben. Wählbare Extras liegen als eigene Ordner daneben.
+pub fn export_zip(project: &Mod, format: Format, target: &Path) -> io::Result<()> {
     let dist = project.dist();
     if !dist.is_dir() {
         return Err(io::Error::other("Please build the mod first."));
     }
+    let info = Info::load(project).map_err(io::Error::other)?;
+    let name: String = info
+        .name
+        .chars()
+        .map(|c| if "<>:\"/\\|?*".contains(c) { '_' } else { c })
+        .collect();
+    let choices = info::choices(project);
+    let mut folders = vec![(
+        dist,
+        match format {
+            Format::Atmosphere => format!("atmosphere/contents/{TITLE_ID}/"),
+            Format::Emulator => format!("{name}/"),
+            Format::Tkmm => String::new(),
+        },
+    )];
+    folders.extend(choices.iter().map(|c| {
+        let place = match format {
+            Format::Atmosphere => format!(
+                "Optional/{} - {}/atmosphere/contents/{TITLE_ID}/",
+                c.group, c.name
+            ),
+            Format::Emulator => format!("Optional/{name} - {} - {}/", c.group, c.name),
+            Format::Tkmm => format!("options/{}/{}/", c.group, c.name),
+        };
+        (c.folder.clone(), place)
+    }));
+
     let temp = target.with_extension("zip.tmp");
     let mut zip = zip::ZipWriter::new(fs::File::create(&temp)?);
-    for name in project::index(&dist)? {
-        let path = format!("atmosphere/contents/{TITLE_ID}/{name}");
-        zip.start_file(path, zip::write::SimpleFileOptions::default())?;
-        io::copy(&mut fs::File::open(dist.join(&name))?, &mut zip)?;
+    let plain = zip::write::SimpleFileOptions::default();
+    for (folder, place) in folders {
+        for file in project::index(&folder)? {
+            let patch = file.starts_with("exefs/") && file.ends_with(".ips");
+            let inside = match file.strip_prefix("exefs/") {
+                // die konsole sucht patches ganz woanders als der emulator
+                Some(file) if patch && format == Format::Atmosphere => {
+                    format!("atmosphere/exefs_patches/{name}/{file}")
+                }
+                _ => format!("{place}{file}"),
+            };
+            zip.start_file(inside, plain)?;
+            io::copy(&mut fs::File::open(folder.join(&file))?, &mut zip)?;
+        }
+    }
+    let picture = info::picture(project);
+    if format == Format::Tkmm {
+        let mut data = serde_json::json!({
+            "Name": info.name,
+            "Description": info.description,
+            "Version": info.version,
+            "Author": info.author,
+        });
+        if picture.is_some() {
+            data["Thumbnail"] = serde_json::json!({ "ThumbnailPath": ".thumbnail" });
+        }
+        zip.start_file(".tkproj", plain)?;
+        let text = serde_json::to_string_pretty(&serde_json::json!({ "Mod": data, "Flags": {} }));
+        io::Write::write_all(&mut zip, text?.as_bytes())?;
+    } else {
+        zip.start_file("README.txt", plain)?;
+        let text = format!(
+            "{} {}\r\nby {}\r\n\r\n{}\r\n",
+            info.name, info.version, info.author, info.description
+        );
+        io::Write::write_all(&mut zip, text.as_bytes())?;
+    }
+    if let Some(picture) = picture {
+        let own = picture.file_name().unwrap_or_default().to_string_lossy();
+        let place = if format == Format::Tkmm {
+            ".thumbnail"
+        } else {
+            &own
+        };
+        zip.start_file(place, plain)?;
+        io::copy(&mut fs::File::open(&picture)?, &mut zip)?;
     }
     zip.finish()?.sync_all()?;
     fs::rename(temp, target)
@@ -330,9 +420,44 @@ mod tests {
         assert!(mods.join("Mein Mod/romfs/A/c").exists());
         assert_eq!(fs::read(mods.join("Fremd/x")).unwrap(), b"fremd");
         assert_eq!(fs::read_dir(&mods).unwrap().count(), 2);
-        let zip = dir.path().join("x.zip");
-        export_zip(&project, &zip).unwrap();
-        assert!(zip.is_file());
+        let extra = info::add_choice(&project, "Stufe", "Schwer").unwrap();
+        fs::write(extra.join("romfs/d"), "3").unwrap();
+        fs::write(root.join("thumbnail.png"), "bild").unwrap();
+        let details = Info {
+            name: "Mein: Mod".into(),
+            author: "Purah".into(),
+            ..Info::load(&project).unwrap()
+        };
+        details.save(&project).unwrap();
+        for (format, own, other) in [
+            (
+                Format::Atmosphere,
+                format!("atmosphere/contents/{TITLE_ID}/romfs/A/c"),
+                format!("Optional/Stufe - Schwer/atmosphere/contents/{TITLE_ID}/romfs/d"),
+            ),
+            (
+                Format::Emulator,
+                "Mein_ Mod/romfs/A/c".into(),
+                "Optional/Mein_ Mod - Stufe - Schwer/romfs/d".into(),
+            ),
+            (
+                Format::Tkmm,
+                "romfs/A/c".into(),
+                "options/Stufe/Schwer/romfs/d".into(),
+            ),
+        ] {
+            let zip = dir.path().join("x.zip");
+            export_zip(&project, format, &zip).unwrap();
+            let mut zip = zip::ZipArchive::new(fs::File::open(&zip).unwrap()).unwrap();
+            assert!(zip.by_name(&own).is_ok(), "{own}");
+            assert!(zip.by_name(&other).is_ok(), "{other}");
+            if format == Format::Tkmm {
+                let text = io::read_to_string(zip.by_name(".tkproj").unwrap()).unwrap();
+                let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(json["Mod"]["Name"], "Mein: Mod");
+                assert!(zip.by_name(".thumbnail").is_ok());
+            }
+        }
         assert!(deploy(&root, &mods, "../weg").is_err());
     }
 

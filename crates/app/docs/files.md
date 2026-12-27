@@ -36,7 +36,7 @@ The first letters of the file name are the language. Use the one your game runs 
 
 Item names are in `ActorMsg/PouchContent.msbt` in the same archive. Search there for `Weapon_Sword_070_Name` and you can give the Master Sword a new name.
 
-> warn: Things in double curly brackets like {{0.3 0100}} are commands for the game, for example a color or a pause. Leave them alone unless you know what they do.
+> warn: Things in double curly brackets are commands for the game. You can use {{color 0}} and {{color end}}, {{size 80}} for the size in percent, {{page}} for a new page and {{anim Name}} for a gesture. Leave the ones with numbers like {{0.3 0100}} alone.
 
 ## Make an enemy stronger
 
@@ -90,3 +90,28 @@ To go from an item name to its file, open `ActorMsg/PouchContent.msbt`, press Ct
 - Right-click a file and choose **Compare with original** to see what you changed.
 - Right-click and choose **Reset** to get the original back.
 - Tick **Only changed** in the Game files tab to see everything your mod changes.
+
+## The Workshop
+
+For everyday changes you don't have to look for files. Under **View**, **Workshop** you can:
+
+- edit the values of an item or enemy as a form,
+- make a **new actor** from an existing one, with its own name and text,
+- change one value in many files at once, like all Bokoblins,
+- find out where a name is used,
+- check your mod for mistakes,
+- import another mod and merge it with yours, entry by entry.
+
+## AI, events and animations
+
+`.ainb`, `.asb` and `.bfevfl` files have a **Nodes** view next to the text. You can move, copy, link and delete nodes there.
+
+## Menus
+
+Menus are `.blarc.zs` archives in `UI/LayoutArchive`. In the text of a `.bflyt` file you can move and resize its parts. To add one, copy an existing part and give it a new name.
+
+## Your save file
+
+Open a copy of your `progress.sav` with Ctrl+O. You can change the values as text.
+
+> warn: Keep the original. A wrong value can make a save unusable.

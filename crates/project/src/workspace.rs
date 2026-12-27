@@ -2,6 +2,7 @@ use std::{
     collections::BTreeMap,
     fmt, fs, io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use formats::{
@@ -58,13 +59,13 @@ type Result<T> = std::result::Result<T, String>;
 pub struct Workspace {
     pub dump: PathBuf,
     pub overlay: Option<PathBuf>,
-    pub dictionaries: Dictionaries,
+    pub dictionaries: Arc<Dictionaries>,
 }
 
 impl Workspace {
     pub fn open(dump: &Path, overlay: Option<PathBuf>) -> Result<Self> {
         Ok(Self {
-            dictionaries: Dictionaries::from_romfs(dump).map_err(|e| e.to_string())?,
+            dictionaries: Arc::new(Dictionaries::from_romfs(dump).map_err(|e| e.to_string())?),
             dump: dump.to_owned(),
             overlay,
         })
@@ -72,6 +73,25 @@ impl Workspace {
 
     fn overlay_path(&self, outer: &str) -> Option<PathBuf> {
         Some(self.overlay.as_ref()?.join(outer))
+    }
+
+    /// Nur für ganze Spieldateien, nicht in Archiven
+    pub(crate) fn exists(&self, path: &GamePath) -> bool {
+        self.is_modified(path) || self.dump.join(path.outer()).is_file()
+    }
+
+    /// So wie die Datei gerade im Mod liegt, `None` wenn der Mod sie nicht hat.
+    pub(crate) fn own(&self, outer: &str) -> Option<Vec<u8>> {
+        fs::read(self.overlay_path(outer)?).ok()
+    }
+
+    pub(crate) fn put_back(&self, outer: &str, data: Option<&[u8]>) -> Result<()> {
+        let path = self.overlay_path(outer).ok_or("No mod is open.")?;
+        let done = match data {
+            Some(data) => write_atomic(&path, data),
+            None => fs::remove_file(&path),
+        };
+        done.map_err(|e| format!("{} cannot be written: {e}", path.display()))
     }
 
     pub fn is_modified(&self, path: &GamePath) -> bool {
@@ -185,16 +205,45 @@ impl Workspace {
         }
     }
 
-    /// Verwirft die Änderungen an einer ganzen Datei.
+    /// Kopiert eine Datei unter neuem Namen in den Mod, die Kompression bleibt gleich.
+    pub fn copy(&self, from: &GamePath, to: &GamePath) -> Result<()> {
+        if self.read(to).is_ok() {
+            return Err(format!("{to} already exists."));
+        }
+        self.write(to, self.read(from)?)
+    }
+
+    /// Holt das Original zurück. In einem Archiv betrifft das nur diese eine Datei.
     pub fn reset(&self, path: &GamePath) -> Result<()> {
+        let own = self.overlay_path(path.outer());
+        let Some(own) = own.filter(|p| path.is_safe() && p.is_file()) else {
+            return Err("This file is not changed.".into());
+        };
+        if path.0.contains("//") {
+            match self.read_original(path) {
+                Ok(data) => self.write(path, data)?,
+                Err(_) => self.remove(path)?,
+            }
+            let outer = GamePath(path.outer().to_owned());
+            let same = self
+                .read_original(&outer)
+                .is_ok_and(|old| self.read(&outer).is_ok_and(|new| same_archive(&old, &new)));
+            if !same {
+                return Ok(());
+            }
+        } else if !self.dump.join(path.outer()).is_file() {
+            return Err("This file is not in the game, it only belongs to the mod.".into());
+        }
+        fs::remove_file(own).map_err(|e| e.to_string())
+    }
+
+    /// Löscht eine Datei, die es nur im Mod gibt.
+    pub fn delete_own(&self, path: &GamePath) -> Result<()> {
         match self.overlay_path(path.outer()) {
-            Some(own) if path.is_safe() && own.is_file() => {
-                if !self.dump.join(path.outer()).is_file() {
-                    return Err("This file is not in the game, it only belongs to the mod.".into());
-                }
+            Some(own) if path.is_safe() && !self.dump.join(path.outer()).exists() => {
                 fs::remove_file(own).map_err(|e| e.to_string())
             }
-            _ => Err("This file is not changed.".into()),
+            _ => Err("This file belongs to the game.".into()),
         }
     }
 
@@ -251,7 +300,10 @@ impl Workspace {
             .find(|n| n.ends_with(".rsizetable.zs"))
             .ok_or("The size table is missing in the dump")?;
         let table = GamePath(format!("{folder}/{table}"));
-        let mut restbl = Restbl::parse(&self.read(&table)?).map_err(|e| e.to_string())?;
+        let parse = |data: Vec<u8>| Restbl::parse(&data).map_err(|e| e.to_string());
+        let mut restbl = parse(self.read(&table)?)?;
+        // immer vom original aus rechnen, sonst wächst der eintrag bei jedem bauen weiter
+        let original = parse(self.read_original(&table)?)?;
         let mut changed = Vec::new();
         for name in index(overlay).map_err(|e| e.to_string())? {
             if name == table.0 || name.ends_with(".rsizetable.zs") {
@@ -264,7 +316,7 @@ impl Workspace {
                 path.0.as_str(),
                 &new,
                 old.as_deref(),
-                &mut restbl,
+                (&original, &mut restbl),
                 &mut changed,
             );
         }
@@ -279,25 +331,26 @@ impl Workspace {
         name: &str,
         new: &[u8],
         old: Option<&[u8]>,
-        restbl: &mut Restbl,
+        (original, restbl): (&Restbl, &mut Restbl),
         changed: &mut Vec<String>,
     ) {
         if old == Some(new) {
             return;
         }
-        let key = name.strip_suffix(".zs").unwrap_or(name);
-        let entry = restbl.get(key);
-        let grown = new.len().saturating_sub(old.map_or(0, <[u8]>::len));
+        let key = size_key(name);
+        let entry = original.get(key);
+        let grown = weight(new).saturating_sub(old.map_or(0, weight));
         // genaue größe kennt nur das spiel, also zuwachs mal 4 plus luft
         let needed = match entry {
             Some(size) if old.is_some() && grown == 0 => size as usize,
             Some(size) if old.is_some() => size as usize + grown * 4 + 0x400,
-            _ => new.len() * 4 + 0x2000,
+            _ => weight(new) * 4 + 0x2000,
         };
         let needed = u32::try_from(needed.next_multiple_of(8)).unwrap_or(u32::MAX);
-        if entry.is_some_and(|size| needed > size) || (entry.is_none() && old.is_none()) {
+        let current = restbl.get(key);
+        if current.map_or(old.is_none(), |size| needed > size) {
             restbl.set(key, needed);
-            changed.push(format!("{key}: {} → {needed} bytes", entry.unwrap_or(0)));
+            changed.push(format!("{key}: {} → {needed} bytes", current.unwrap_or(0)));
         }
         let Ok(sarc) = Sarc::parse(new) else { return };
         let before = old.and_then(|o| Sarc::parse(o).ok());
@@ -307,10 +360,47 @@ impl Workspace {
                 .and_then(|s| s.get(&file.name))
                 .and_then(|f| self.unpack(f.data.clone()).ok());
             if let Ok(new) = self.unpack(file.data.clone()) {
-                self.compare_sizes(&file.name, &new, old.as_deref(), restbl, changed);
+                self.compare_sizes(
+                    &file.name,
+                    &new,
+                    old.as_deref(),
+                    (original, restbl),
+                    changed,
+                );
             }
         }
     }
+}
+
+/// Name in der Größentabelle, dort fehlen die Endungen der Kompression
+pub fn size_key(name: &str) -> &str {
+    let name = name.strip_suffix(".zs").unwrap_or(name);
+    name.strip_suffix(".mc").unwrap_or(name)
+}
+
+fn weight(data: &[u8]) -> usize {
+    if formats::mcpk::is_mcpk(data) {
+        return formats::mcpk::buffer_size(data).unwrap_or(data.len());
+    }
+    data.len()
+}
+
+/// Gleicher Inhalt, auch wenn die Dateien anders angeordnet sind
+fn same_archive(old: &[u8], new: &[u8]) -> bool {
+    let (Ok(old), Ok(new)) = (Sarc::parse(old), Sarc::parse(new)) else {
+        return old == new;
+    };
+    let has = |f: &formats::sarc::File| new.get(&f.name).is_some_and(|n| n.data == f.data);
+    old.files.len() == new.files.len() && old.files.iter().all(has)
+}
+
+pub fn is_archive(name: &str) -> bool {
+    let name = name.strip_suffix(".zs").unwrap_or(name);
+    [
+        ".pack", ".sarc", ".blarc", ".genvb", ".bkres", ".bfarc", ".ta",
+    ]
+    .iter()
+    .any(|e| name.ends_with(e))
 }
 
 fn default_dictionary(name: &str) -> u32 {

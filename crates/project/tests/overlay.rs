@@ -66,11 +66,16 @@ fn edit_real_pack_and_text() {
         msbt.messages[0].text = "Grüße \\{ {{0.3 0100}}".into();
         ws.write(&mals, msbt.write().unwrap()).unwrap();
         let again = Msbt::parse(&ws.read(&mals).unwrap()).unwrap();
-        assert_eq!(again.messages, msbt.messages);
+        assert_eq!(again.messages[0].text, "Grüße \\{ {{color 1}}");
+        assert_eq!(again.messages[1..], msbt.messages[1..]);
 
         let sizes = ws.update_sizes().unwrap();
         println!("{version}: {sizes:#?}");
         assert!(sizes.iter().any(|s| s.contains("LifeParameters")));
+        assert!(
+            ws.update_sizes().unwrap().is_empty(),
+            "zweites Bauen ändert nichts mehr"
+        );
         let table = format!("System/Resource/ResourceSizeTable.Product.{version}.rsizetable.zs");
         let table = GamePath(table);
         let key = life.0.split("//").nth(1).unwrap();
@@ -85,4 +90,26 @@ fn edit_real_pack_and_text() {
         assert!(!ws.is_modified(&life));
         assert!(ws.write(&GamePath("../böse.txt".into()), vec![]).is_err());
     }
+}
+
+#[test]
+fn bigger_models_get_a_bigger_size_entry() {
+    let Some(root) = std::env::var_os("PURAH_TEST_DUMPS") else {
+        eprintln!("übersprungen: PURAH_TEST_DUMPS ist nicht gesetzt");
+        return;
+    };
+    let dump = Path::new(&root).join("Dump_1.0.0/romfs");
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::open(&dump, Some(dir.path().to_owned())).unwrap();
+    let path = GamePath("Model/Animal_Bass.Bass.bfres.mc".into());
+    let model = formats::mcpk::Package::parse(&ws.read(&path).unwrap()).unwrap();
+    assert!(model.body.starts_with(b"FRES"));
+    let big = formats::mcpk::pack(&model.body, &[], &[2; 950_000]).unwrap();
+    ws.write(&path, big).unwrap();
+    let sizes = ws.update_sizes().unwrap();
+    assert_eq!(sizes.len(), 1);
+    assert!(
+        sizes[0].starts_with("Model/Animal_Bass.Bass.bfres: "),
+        "{sizes:?}"
+    );
 }

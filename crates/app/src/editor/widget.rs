@@ -21,6 +21,7 @@ const SELECTION: Color32 = Color32::from_rgb(0x26, 0x4f, 0x78);
 const MATCH: Color32 = Color32::from_rgb(0x61, 0x4a, 0x1c);
 const LINE_NUMBER: Color32 = Color32::from_rgb(0x85, 0x85, 0x85);
 const PADDING: f32 = 8.0;
+const LINK: Color32 = Color32::from_rgb(0x6c, 0xb6, 0xff);
 
 pub struct CodeEditor {
     pub buffer: Buffer,
@@ -34,6 +35,9 @@ pub struct CodeEditor {
     pub marks: Vec<Mark>,
     pub matches: Vec<Range<usize>>,
     pub read_only: bool,
+    /// Pfade am Zeilenanfang (`pfad:12: text`) lassen sich mit Strg+Klick öffnen
+    pub links: bool,
+    pub clicked_link: Option<(String, Option<usize>)>,
     /// Zeichen unter der Maus
     pub hovered: Option<usize>,
     pub cursor_rect: Option<Rect>,
@@ -62,6 +66,8 @@ impl CodeEditor {
             marks: Vec::new(),
             matches: Vec::new(),
             read_only: false,
+            links: false,
+            clicked_link: None,
             hovered: None,
             cursor_rect: None,
             goal_column: None,
@@ -156,6 +162,7 @@ impl CodeEditor {
         let end = rope.line_to_byte(last);
         let colors = match (&self.highlighter, self.language) {
             (Some(highlighter), _) => highlighter.colors(rope, base..end, TEXT),
+            _ if self.links => link_colors(&rope.byte_slice(base..end).to_string()),
             (None, Language::Yaml) => yaml_colors(&rope.byte_slice(base..end).to_string()),
             _ => Vec::new(),
         };
@@ -217,6 +224,13 @@ impl CodeEditor {
                 painter.rect_filled(area, 0.0, SELECTION);
             }
             painter.galley(pos2(text_x, y), galley.clone(), TEXT);
+            if self.links
+                && let Some((path, _)) = link(&self.buffer.line_text(line))
+            {
+                let end = x_of(path.chars().count());
+                let stroke = Stroke::new(1.0, LINK);
+                painter.hline(text_x..=end, y + row_height - 1.0, stroke);
+            }
             for mark in &self.marks {
                 if let Some(area) = area_of(&mark.range) {
                     let stroke = Stroke::new(2.0, mark.color);
@@ -297,6 +311,20 @@ impl CodeEditor {
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(response.id, FILTER);
             });
+        }
+        let ctrl = ui.input(|i| i.modifiers.command);
+        if self.links
+            && ctrl
+            && let Some(pos) = response.hover_pos()
+        {
+            let (line, column) = self.buffer.position(locate(pos, &self.buffer));
+            let found = link(&self.buffer.line_text(line)).map(|(p, l)| (p.to_owned(), l));
+            if let Some((path, target)) = found.filter(|f| column < f.0.chars().count()) {
+                ui.set_cursor_icon(egui::CursorIcon::PointingHand);
+                if response.clicked() {
+                    self.clicked_link = Some((path, target));
+                }
+            }
         }
         let Some(pos) = response.interact_pointer_pos() else {
             return;
@@ -465,6 +493,25 @@ const FILTER: EventFilter = EventFilter {
     vertical_arrows: true,
     escape: false,
 };
+
+/// Pfad und Zeile aus `Pack/a.pack.zs//b.bgyml:12: text`, die Zeile darf fehlen
+fn link(line: &str) -> Option<(&str, Option<usize>)> {
+    let (place, _) = line.split_once(": ")?;
+    let numbered = place.rsplit_once(':');
+    let numbered = numbered.and_then(|(p, n)| Some((p, Some(n.parse().ok()?))));
+    let (path, number) = numbered.unwrap_or((place, None));
+    let (_, name) = path.rsplit_once('/')?;
+    name.contains('.').then_some((path, number))
+}
+
+fn link_colors(text: &str) -> Vec<Color32> {
+    let mut out = Vec::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let len = link(line).map_or(0, |l| l.0.len());
+        out.extend((0..line.len()).map(|i| if i < len { LINK } else { TEXT }));
+    }
+    out
+}
 
 fn yaml_colors(text: &str) -> Vec<Color32> {
     let mut out = Vec::with_capacity(text.len());

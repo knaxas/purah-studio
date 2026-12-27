@@ -36,7 +36,7 @@ Clock	seconds	0x28	0x28	float	Seconds since midnight. 6:00 is 21600.
 Clock	day	0x2c	0x2c	s32	How many days have passed.
 Clock	wanted seconds	0x48	0x48	float	Write the new time here, then set flag 2.
 Clock	wanted day	0x4c	0x4c	s32	-1 keeps the day.
-Map entry (PreActor)	actor	0x60		pointer	Empty until the actor is loaded.
+Map entry (PreActor)	actor	0x60	0x20	pointer	Empty until the actor is loaded.
 Map entry (PreActor)	map number	0x88	0x88	u64	The same number the map files use. The same for every player.
 Map entry (PreActor)	flags	0x14	0x14	u32	0x20 = chest is open, 0x80 = Korok was found.
 Camera	position	0x38		Vec3f	In the look-at camera, x20 at Inline_CameraCalc.

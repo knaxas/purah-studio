@@ -1,6 +1,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
     time::SystemTime,
 };
 
@@ -9,9 +10,13 @@ use formats::{edit::Codec, text::Doc, zs};
 use project::{GamePath, Workspace, write_atomic};
 
 use crate::{
+    collision_view::CollisionView,
     editor::{CodeEditor, Language},
+    graph_view::GraphView,
     hex::HexView,
+    link_view::LinkView,
     media_view::MediaView,
+    model_view::{self, ModelView},
     shared::{BAD, WARNING},
 };
 
@@ -58,13 +63,16 @@ pub enum Content {
     Text(String, Option<Codec>),
     Bytes(Vec<u8>),
     Media(Box<MediaView>),
+    Links(Box<LinkView>),
+    /// Datei, bei Spieldateien der Pfad, und woher die Texturen kommen
+    Model(Vec<u8>, Option<GamePath>, Option<Arc<Workspace>>),
 }
 
 fn disk_time(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-pub fn load(source: &Source, workspace: Option<&Workspace>) -> Result<Loaded, String> {
+pub fn load(source: &Source, workspace: Option<&Arc<Workspace>>) -> Result<Loaded, String> {
     let mut loaded = Loaded {
         content: Content::Bytes(Vec::new()),
         read_only: None,
@@ -95,6 +103,24 @@ pub fn load(source: &Source, workspace: Option<&Workspace>) -> Result<Loaded, St
         }
         Source::Note(_) => return Err("This view cannot be reloaded.".into()),
     };
+    if formats::xlink::XLink::detect(&data) {
+        loaded.content = match LinkView::new(&data, workspace.map(|w| &**w)) {
+            Ok(view) => Content::Links(Box::new(view)),
+            Err(e) => {
+                loaded.read_only = Some(format!("The file could not be read: {e}"));
+                Content::Bytes(data)
+            }
+        };
+        return Ok(loaded);
+    }
+    if model_view::detect(&data) {
+        let path = match source {
+            Source::Game(path) => Some(path.clone()),
+            _ => None,
+        };
+        loaded.content = Content::Model(data, path, workspace.cloned());
+        return Ok(loaded);
+    }
     loaded.content = match Codec::open(&data) {
         Some(Ok((codec, text))) => {
             if let Err(e) = codec.check(&text) {
@@ -130,11 +156,17 @@ fn other(data: Vec<u8>, read_only: &mut Option<String>) -> Content {
 pub enum View {
     Text {
         editor: Box<CodeEditor>,
-        codec: Option<std::sync::Arc<Codec>>,
+        codec: Option<Arc<Codec>>,
         tree: Option<(u64, Result<Doc, String>)>,
+        /// Zu welchem Textstand die Knoten gehören
+        graph: Option<Box<(u64, Extra)>>,
+        /// Nicht mehr die geladene Datei, der Text allein reicht dann nicht
+        rebuilt: bool,
     },
     Hex(HexView),
     Media(Box<MediaView>),
+    Model(Box<ModelView>),
+    Links(Box<LinkView>),
 }
 
 #[derive(Default)]
@@ -167,9 +199,11 @@ pub struct SaveWork {
 }
 
 enum SaveContent {
-    Text(String, Option<std::sync::Arc<Codec>>),
+    Text(String, Option<Arc<Codec>>),
     Bytes(Vec<u8>),
-    Shared(std::sync::Arc<Vec<u8>>),
+    Shared(Arc<Vec<u8>>),
+    /// Ging schon beim Zusammenbauen schief
+    Built(Result<Vec<u8>, String>),
 }
 
 impl SaveWork {
@@ -181,6 +215,7 @@ impl SaveWork {
             }
             SaveContent::Bytes(data) => data,
             SaveContent::Shared(data) => data.to_vec(),
+            SaveContent::Built(data) => data?,
         };
         match &self.source {
             Source::Game(path) => {
@@ -207,6 +242,95 @@ impl SaveWork {
     }
 }
 
+/// Was es statt Text noch zu sehen gibt
+pub enum Extra {
+    Nodes(GraphView),
+    Collision(CollisionView),
+}
+
+impl Extra {
+    fn update(&mut self, data: Vec<u8>) {
+        match self {
+            Self::Nodes(v) => v.update(data),
+            Self::Collision(v) => v.update(data),
+        }
+    }
+
+    fn fail(&mut self, error: String) {
+        match self {
+            Self::Nodes(v) => v.fail(error),
+            Self::Collision(v) => v.fail(error),
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, read_only: bool) -> Option<Arc<Vec<u8>>> {
+        match self {
+            Self::Nodes(v) => v.ui(ui, read_only),
+            Self::Collision(v) => v.ui(ui, read_only),
+        }
+    }
+}
+
+/// Knotenansicht statt Text. Jede Änderung ergibt eine neue Datei, der Text zieht dann nach.
+fn nodes(
+    ui: &mut Ui,
+    editor: &mut Box<CodeEditor>,
+    codec: &mut Option<Arc<Codec>>,
+    graph: &mut Option<Box<(u64, Extra)>>,
+    read_only: bool,
+) -> Option<bool> {
+    let old = codec
+        .clone()
+        .filter(|c| c.has_nodes() || c.has_collision())?;
+    let mut show = graph.is_some();
+    let toggled = ui
+        .checkbox(&mut show, if old.has_nodes() { "Nodes" } else { "3D view" })
+        .changed();
+    if !show {
+        *graph = None;
+        return None;
+    }
+    let revision = editor.buffer.revision();
+    if toggled || graph.as_ref().is_some_and(|g| g.0 != revision) {
+        let data = old.encode(&editor.buffer.rope().to_string());
+        match (data, graph.as_mut()) {
+            (Ok(data), Some(view)) => {
+                view.1.update(data);
+                view.0 = revision;
+            }
+            (Ok(data), None) => {
+                let view = if old.has_nodes() {
+                    Extra::Nodes(GraphView::new(data))
+                } else {
+                    Extra::Collision(CollisionView::new(data))
+                };
+                *graph = Some(Box::new((revision, view)));
+            }
+            (Err(e), Some(view)) => view.1.fail(e.to_string()),
+            (Err(e), None) => {
+                ui.colored_label(BAD, e.to_string());
+                return None;
+            }
+        }
+    }
+    let view = graph.as_mut()?;
+    let mut changed = false;
+    if let Some(data) = view.1.ui(ui, read_only) {
+        match Codec::open(&data) {
+            Some(Ok((new, text))) => {
+                **editor = CodeEditor::new(ui.ctx(), &text, Language::Yaml);
+                editor.buffer.mark_unsaved();
+                *codec = Some(Arc::new(new));
+                view.0 = editor.buffer.revision();
+                changed = true;
+            }
+            Some(Err(e)) => view.1.fail(e.to_string()),
+            None => {}
+        }
+    }
+    Some(changed)
+}
+
 fn language(source: &Source, codec: bool) -> Language {
     if codec {
         return Language::Yaml;
@@ -229,17 +353,25 @@ impl Document {
                     &text,
                     language(&source, codec.is_some()),
                 )),
-                codec: codec.map(std::sync::Arc::new),
+                codec: codec.map(Arc::new),
                 tree: None,
+                graph: None,
+                rebuilt: false,
             },
             Content::Bytes(data) => View::Hex(HexView::new(data)),
             Content::Media(media) => View::Media(media),
+            Content::Links(links) => View::Links(links),
+            Content::Model(data, path, workspace) => {
+                View::Model(Box::new(ModelView::new(data, path, workspace)))
+            }
         };
         let locked = loaded.read_only.is_some();
         match &mut view {
             View::Text { editor, .. } => editor.read_only = locked,
             View::Hex(hex) => hex.read_only = locked,
             View::Media(media) => media.read_only = locked,
+            View::Model(model) => model.read_only = locked,
+            View::Links(links) => links.read_only = locked,
         }
         Self {
             source,
@@ -288,11 +420,17 @@ impl Document {
             View::Text { editor, .. } => editor.buffer.is_modified(),
             View::Hex(hex) => hex.is_modified(),
             View::Media(media) => media.is_modified(),
+            View::Model(model) => model.is_modified(),
+            View::Links(links) => links.is_modified(),
         }
     }
 
     pub fn is_busy(&self) -> bool {
-        matches!(&self.view, View::Media(media) if media.is_busy())
+        match &self.view {
+            View::Media(media) => media.is_busy(),
+            View::Model(model) => model.is_busy(),
+            _ => false,
+        }
     }
 
     pub fn revision(&self) -> u64 {
@@ -300,6 +438,8 @@ impl Document {
             View::Text { editor, .. } => editor.buffer.revision(),
             View::Hex(hex) => hex.revision(),
             View::Media(media) => media.revision(),
+            View::Model(model) => model.revision(),
+            View::Links(links) => links.revision(),
         }
     }
 
@@ -308,6 +448,8 @@ impl Document {
             View::Text { editor, .. } => editor.buffer.mark_saved(revision),
             View::Hex(hex) => hex.mark_saved(revision),
             View::Media(media) => media.mark_saved(revision),
+            View::Model(model) => model.mark_saved(revision),
+            View::Links(links) => links.mark_saved(revision),
         }
     }
 
@@ -320,6 +462,8 @@ impl Document {
                 }
                 View::Hex(hex) => SaveContent::Bytes(hex.data.clone()),
                 View::Media(media) => SaveContent::Shared(media.data().clone()),
+                View::Model(model) => SaveContent::Shared(model.data().clone()),
+                View::Links(links) => SaveContent::Built(links.data()),
             },
             compression: self.compression,
             revision: self.revision(),
@@ -329,9 +473,17 @@ impl Document {
     /// Inhalt für die Wiederherstellung, wenn es kein Text ist
     pub fn bytes(&self) -> Option<Vec<u8>> {
         match &self.view {
+            View::Text {
+                editor,
+                codec: Some(codec),
+                rebuilt: true,
+                ..
+            } => codec.encode(&editor.buffer.rope().to_string()).ok(),
             View::Text { .. } => None,
             View::Hex(hex) => Some(hex.data.clone()),
             View::Media(media) => Some(media.data().to_vec()),
+            View::Model(model) => Some(model.data().to_vec()),
+            View::Links(links) => links.data().ok(),
         }
     }
 
@@ -339,6 +491,31 @@ impl Document {
         if let View::Media(media) = &mut self.view
             && media.change(data.clone()).is_ok()
         {
+            return;
+        }
+        if let View::Links(links) = &mut self.view
+            && links.change(&data).is_ok()
+        {
+            return;
+        }
+        if let View::Model(model) = &mut self.view
+            && model.change(data.clone()).is_ok()
+        {
+            return;
+        }
+        if let View::Text {
+            editor,
+            codec,
+            rebuilt,
+            ..
+        } = &mut self.view
+            && let Some(Ok((new, text))) = Codec::open(&data)
+        {
+            let all = editor.buffer.rope().len_chars();
+            editor.buffer.replace(0..all, &text);
+            editor.buffer.mark_unsaved();
+            *codec = Some(Arc::new(new));
+            *rebuilt = true;
             return;
         }
         let mut hex = HexView::new(data);
@@ -368,6 +545,8 @@ impl Document {
             }
             View::Hex(hex) => format!("{}   {}", hex.status(), formats::edit::describe(&hex.data)),
             View::Media(media) => media.status(),
+            View::Model(model) => model.status(),
+            View::Links(links) => links.status(),
         }
     }
 
@@ -382,11 +561,19 @@ impl Document {
         match &mut self.view {
             View::Hex(hex) => hex.ui(ui),
             View::Media(media) => media.ui(ui),
+            View::Model(model) => model.ui(ui),
+            View::Links(links) => links.ui(ui),
             View::Text {
                 editor,
                 codec,
                 tree,
+                graph,
+                rebuilt,
             } => {
+                if let Some(change) = nodes(ui, editor, codec, graph, self.read_only.is_some()) {
+                    *rebuilt |= change;
+                    return;
+                }
                 if codec.is_some() {
                     let mut show = tree.is_some();
                     if ui.checkbox(&mut show, "Tree view").changed() {

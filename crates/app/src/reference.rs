@@ -222,7 +222,7 @@ impl Reference {
         });
         let v = self.version;
         if v == 1 {
-            ui.colored_label(WARNING, "The template and Easy mode are made for 1.0.0. These numbers only help in a mod you build for 1.2.1.");
+            ui.colored_label(WARNING, "Your mod can run on both versions. If you need a number from here, look it up for 1.0.0 as well and use totk::ByVersion.");
         }
         let mut action = None;
         let mut last = "";
@@ -472,22 +472,17 @@ mod tests {
     /// In der Vorlage stehen dieselben Zahlen, sonst hat sich jemand vertippt.
     #[test]
     fn numbers_match_the_template() {
-        let Some(root) = std::env::var_os("PURAH_TEST_DUMPS") else {
-            eprintln!("übersprungen: PURAH_TEST_DUMPS ist nicht gesetzt");
-            return;
-        };
-        let file = std::path::Path::new(&root).join("sample/code/source/program/totk.hpp");
-        let text = std::fs::read_to_string(file).unwrap();
+        let text = include_str!("../../../template/code/source/program/totk.hpp");
         let mut count = 0;
         for o in offsets() {
-            let start = format!("constexpr uintptr_t {} ", o.name);
+            let start = format!("constexpr ByVersion {} ", o.name);
             let line = text.lines().find(|l| l.trim().starts_with(&start));
             if let Some(line) = line {
-                assert!(line.contains(o.at[0]), "{line}");
+                assert!(o.at.iter().all(|a| line.contains(a)), "{line}");
                 count += 1;
             }
         }
-        assert!(count > 20, "{count}");
+        assert!(count > 30, "{count}");
     }
 
     #[test]

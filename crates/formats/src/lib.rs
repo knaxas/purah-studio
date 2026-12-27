@@ -1,19 +1,35 @@
 pub mod aamp;
 pub mod byml;
 pub mod edit;
+pub mod gamedata;
+pub mod graph;
+pub mod havok;
+pub mod mcpk;
+pub mod merge;
 pub mod msbt;
 pub mod restbl;
 pub mod sarc;
+pub mod save;
+pub mod tags;
+pub mod terrain;
 pub mod text;
 pub mod tree;
+pub mod xlink;
 pub mod zs;
 
 mod ainb;
+mod ainb_edit;
 mod asb;
+mod asb_edit;
 mod baev;
 mod bfres;
-mod bytes;
+pub mod bytes;
+mod cai;
 mod evfl;
+mod evfl_edit;
+mod fcpx;
+mod flyt;
+mod moving;
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {

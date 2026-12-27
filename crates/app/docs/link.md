@@ -47,7 +47,7 @@ Then the same way as in the demo:
 
 ```cpp top
 s32* Hearts(totk::ActorBase* actor) {
-    const uintptr_t components = Follow(reinterpret_cast<uintptr_t>(actor) + 0x220);
+    const uintptr_t components = Follow(reinterpret_cast<uintptr_t>(actor) + totk::actor_off::Components);
     const uintptr_t life = components != 0 ? Follow(components + 0x5f * 8) : 0;
     const uintptr_t box = life != 0 ? Follow(life + 0x1830) : 0;
     auto* hearts = reinterpret_cast<s32*>(box + 8);
@@ -72,11 +72,11 @@ Teleporting looks hard. A push looks like a real jump. For this we call a functi
 
 ```cpp top
 void Push(totk::ActorBase* link, const totk::Vec3f& speed) {
-    const uintptr_t components = Follow(reinterpret_cast<uintptr_t>(link) + 0x220);
+    const uintptr_t components = Follow(reinterpret_cast<uintptr_t>(link) + totk::actor_off::Components);
     const uintptr_t player = components != 0 ? Follow(components + 0x75 * 8) : 0;
     if (player == 0) return;
     using SetSpeed = void(uintptr_t player, const totk::Vec3f* speed, u64);
-    totk::Resolve<SetSpeed*>(0x015ebbfc)(player, &speed, 0);
+    totk::Resolve<SetSpeed*>(totk::sym::PlayerComp_setLinearVelocity)(player, &speed, 0);
 }
 ```
 

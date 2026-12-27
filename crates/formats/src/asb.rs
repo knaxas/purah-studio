@@ -7,7 +7,7 @@ use crate::{
 };
 
 /// Aufbau eines Knotens: Name der Art, wo die Verbindungen stehen, und was jede davon trägt
-fn layout(kind: u16) -> Option<(&'static str, Option<usize>, &'static [Field])> {
+pub fn layout(kind: u16) -> Option<(&'static str, Option<usize>, &'static [Field])> {
     use Field::{F32, Int, Tag, Text};
     Some(match kind {
         1 => ("FloatSelector", Some(0x18), &[F32("from"), F32("to")]),
@@ -43,7 +43,7 @@ fn layout(kind: u16) -> Option<(&'static str, Option<usize>, &'static [Field])> 
 }
 
 #[derive(Clone, Copy)]
-enum Field {
+pub enum Field {
     F32(&'static str),
     Int(&'static str),
     Text(&'static str),
@@ -132,7 +132,9 @@ impl File<'_> {
             for i in 0..count {
                 let entry = r.offset(at + 8 + (first + i) * 4)?;
                 if group != 0 || fields.is_empty() {
-                    list.push(self.target(entry)?);
+                    // hier steht vor dem ziel noch die nummer vom slot
+                    let place = if group == 1 { 4 } else { 0 };
+                    list.push(self.target(entry + place)?);
                     continue;
                 }
                 let mut case = Fields::default();

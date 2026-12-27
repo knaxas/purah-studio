@@ -13,7 +13,7 @@ use media::{
     bars::Bars,
     image::Image,
     sound::{Audio, Codec, Sound},
-    texture::Textures,
+    texture::{Pixels, Textures},
 };
 
 fn walk(dir: &Path, ending: &str, out: &mut Vec<PathBuf>) {
@@ -102,7 +102,7 @@ fn texture(name: &str, data: &[u8]) -> Result<(), String> {
                     .map_err(|e| format!("Stufe {mip}: {e}"))?;
             }
         }
-        if !pixels.is_writable() || t.width * t.height > 512 * 512 {
+        if t.width * t.height > 512 * 512 {
             continue;
         }
         let image = file.image(i, 0, 0).map_err(|e| e.to_string())?;
@@ -118,11 +118,145 @@ fn texture(name: &str, data: &[u8]) -> Result<(), String> {
                 .map_err(|e| format!("neue Stufe {mip}: {e}"))?;
         }
         let d = difference(&image, &other, 4);
+        grow(&file, i, &image)?;
         let mut seen = WORST.lock().unwrap();
         let entry = seen.entry(pixels.to_string()).or_default();
         *entry = (entry.0.max(d), entry.1 + d, entry.2 + 1);
         if d > 14.0 {
             return Err(format!("{name} weicht um {d:.1} ab"));
+        }
+    }
+    Ok(())
+}
+
+/// Wo laut Datei überall Adressen stehen, je Abschnitt
+fn links(data: &[u8]) -> Vec<(u32, u32, Vec<usize>)> {
+    let u32_at = |o: usize| u32::from_le_bytes(data[o..o + 4].try_into().unwrap());
+    let table = u32_at(0x18) as usize;
+    let sections = u32_at(table + 8) as usize;
+    let entries = table + 16 + sections * 24;
+    (0..sections)
+        .map(|s| {
+            let at = table + 16 + s * 24;
+            let (first, count) = (u32_at(at + 16) as usize, u32_at(at + 20) as usize);
+            let mut all = Vec::new();
+            for e in (first..first + count).map(|e| entries + e * 8) {
+                let mut place = u32_at(e) as usize;
+                let groups = u16::from_le_bytes([data[e + 4], data[e + 5]]);
+                for _ in 0..groups {
+                    for _ in 0..data[e + 6] {
+                        all.push(place);
+                        place += 8;
+                    }
+                    place += usize::from(data[e + 7]) * 8;
+                }
+            }
+            all.sort_unstable();
+            (u32_at(at + 8), u32_at(at + 12), all)
+        })
+        .collect()
+}
+
+/// Unverändert neu geschrieben muss dasselbe rauskommen, danach kommt ein Bild dazu.
+fn archive(data: &[u8]) -> Result<(), String> {
+    let text = |e: media::Error| e.to_string();
+    let file = Textures::open(data).map_err(text)?;
+    let names = file.list.iter().map(|t| t.name.clone());
+    let all: Vec<(usize, String)> = names.enumerate().collect();
+    let again = file.arrange(&all).map_err(text)?;
+    let table = u32::from_le_bytes(data[0x18..0x1c].try_into().unwrap()) as usize;
+    let other = u32::from_le_bytes(again[0x18..0x1c].try_into().unwrap()) as usize;
+    // die dateigröße bei 0x1c hängt an der tabelle, die darf anders aufgeteilt sein
+    let same = |d: &[u8], end: usize| [&d[..0x1c], &d[0x20..end]].concat();
+    if table != other {
+        return Err(format!("Tabelle bei {other:#x} statt {table:#x}"));
+    }
+    let (a, b) = (same(data, table), same(&again, other));
+    if a != b {
+        let at = a.iter().zip(&b).position(|(a, b)| a != b).unwrap();
+        return Err(format!("anders ab {at:#x}"));
+    }
+    if links(data) != links(&again) {
+        for (a, b) in links(data).iter().zip(&links(&again)) {
+            let lost: Vec<_> = a.2.iter().filter(|p| !b.2.contains(p)).take(9).collect();
+            let more: Vec<_> = b.2.iter().filter(|p| !a.2.contains(p)).take(9).collect();
+            println!(
+                "{:x?} {:x?} fehlt {lost:x?} zu viel {more:x?}",
+                (a.0, a.1),
+                (b.0, b.1)
+            );
+        }
+        return Err("andere Adressen".into());
+    }
+    let more = file.copy(0, "Purah_Test_00^t").map_err(text)?;
+    let more = Textures::open(&more).map_err(text)?;
+    let last = all.len();
+    if more.list[last].name != "Purah_Test_00^t" {
+        return Err("das neue Bild fehlt".into());
+    }
+    for (new, old) in [(last, 0), (last - 1, last - 1)] {
+        if more.image(new, 0, 0).ok() != file.image(old, 0, 0).ok() {
+            return Err(format!("Bild {new} ist kaputt"));
+        }
+    }
+    let less = more.remove(last).map_err(text)?;
+    if less != again {
+        return Err("nach dem Entfernen anders".into());
+    }
+    if file.copy(0, &all[last - 1].1).is_ok() {
+        return Err("doppelter Name ging durch".into());
+    }
+    Ok(())
+}
+
+/// Andere Größe und jedes andere Format, danach muss alles andere noch da sein.
+fn grow(file: &Textures, index: usize, image: &Image) -> Result<(), String> {
+    let t = &file.list[index];
+    if t.layers != 1 || t.width * t.height > 128 * 128 || index > 3 {
+        return Ok(());
+    }
+    let mut big = Image {
+        width: image.width * 2 + 4,
+        height: image.height + 8,
+        rgba: Vec::new(),
+    };
+    for y in 0..big.height {
+        for x in 0..big.width {
+            let (x, y) = (x * image.width / big.width, y * image.height / big.height);
+            let at = (y * image.width + x) * 4;
+            big.rgba.extend(&image.rgba[at..at + 4]);
+        }
+    }
+    let kinds = Pixels::CHOICES.into_iter().chain(t.pixels);
+    for pixels in kinds {
+        let new = file.rebuild(index, pixels, &big);
+        let new = new.map_err(|e| format!("{pixels}: {e}"))?;
+        let again = Textures::open(&new).map_err(|e| format!("{pixels}: {e}"))?;
+        let other = &again.list[index];
+        if (other.width, other.height, other.pixels) != (big.width, big.height, Some(pixels)) {
+            return Err(format!(
+                "{pixels}: {}x{} {:?}",
+                other.width, other.height, other.pixels
+            ));
+        }
+        for mip in 0..other.mips {
+            again
+                .image(index, 0, mip)
+                .map_err(|e| format!("{pixels}: {e}"))?;
+        }
+        if matches!(pixels, Pixels::Bc7 | Pixels::Rgba8) {
+            let d = difference(&big, &again.image(index, 0, 0).unwrap(), 4);
+            let simple = file.rebuild(index, Pixels::Bc1, &big).unwrap();
+            let simple = Textures::open(&simple).unwrap().image(index, 0, 0).unwrap();
+            if d > 4.0 && d > difference(&big, &simple, 4) {
+                return Err(format!("{pixels} weicht um {d:.1} ab"));
+            }
+        }
+        for i in (0..file.list.len()).filter(|i| *i != index).take(3) {
+            let (a, b) = (file.image(i, 0, 0), again.image(i, 0, 0));
+            if a.map_err(|e| e.to_string())? != b.map_err(|e| e.to_string())? {
+                return Err(format!("Textur {i} ist kaputt gegangen"));
+            }
         }
     }
     Ok(())
@@ -150,6 +284,34 @@ fn bntx() {
     report();
 }
 
+/// Die Bilder der Menüs stecken alle in Archiven.
+#[test]
+fn picture_archives_are_written_exactly() {
+    let Some(root) = std::env::var_os("PURAH_TEST_DUMPS") else {
+        eprintln!("übersprungen: PURAH_TEST_DUMPS ist nicht gesetzt");
+        return;
+    };
+    let mut count = 0;
+    for version in ["1.0.0", "1.2.1"] {
+        let romfs = Path::new(&root).join(format!("Dump_{version}/romfs"));
+        let game = project::Workspace::open(&romfs, None).unwrap();
+        for file in game.list("UI/LayoutArchive").unwrap() {
+            if !project::is_archive(&file.path.0) {
+                continue;
+            }
+            for inner in game.list_archive(&file.path).unwrap() {
+                if inner.0.ends_with(".bntx") {
+                    let result = archive(&game.read(&inner).unwrap());
+                    result.unwrap_or_else(|e| panic!("{version} {inner}: {e}"));
+                    count += 1;
+                }
+            }
+        }
+    }
+    println!("{count} Archive");
+    assert_eq!(count, 6);
+}
+
 /// Rauschabstand in dB
 fn noise(a: &Audio, b: &Audio) -> f64 {
     let (mut signal, mut error) = (1.0, 1.0);
@@ -162,7 +324,15 @@ fn noise(a: &Audio, b: &Audio) -> f64 {
 
 fn sound(data: &[u8], stats: &Mutex<Vec<(Codec, f64)>>, odd: &AtomicUsize) -> Result<(), String> {
     let sound = Sound::open(data).map_err(|e| e.to_string())?;
-    if sound.present == 0 || (sound.is_prefetch && sound.codec == Codec::Opus) {
+    if sound.is_prefetch && sound.codec == Codec::Opus {
+        let audio = sound.decode().map_err(|e| e.to_string())?;
+        return if audio.len() == sound.present {
+            Ok(())
+        } else {
+            Err("zu kurz".into())
+        };
+    }
+    if sound.present == 0 {
         return if sound.decode().is_err() {
             Ok(())
         } else {
@@ -232,6 +402,16 @@ fn bars() {
     let (stats, odd) = Default::default();
     each(".bars.zs", 60, |_, data| {
         let bars = Bars::open(data).map_err(|e| e.to_string())?;
+        let again = Bars::open(&bars.same_again().unwrap()).unwrap();
+        let bigger = Bars::open(&again.add(0, "Ganz_neuer_Klang").unwrap()).unwrap();
+        let place = bigger
+            .entries
+            .iter()
+            .position(|e| e.name == "Ganz_neuer_Klang");
+        let back = bigger.remove(place.ok_or("neuer Eintrag fehlt")?).unwrap();
+        if back != again.same_again().unwrap() {
+            return Err("Eintrag hinterlässt Spuren".into());
+        }
         for (i, entry) in bars.entries.iter().enumerate() {
             let Some(start) = entry.sound else { continue };
             let one = bars.sound(i).map_err(|e| format!("{}: {e}", entry.name))?;
@@ -242,6 +422,9 @@ fn bars() {
                 continue;
             }
             sound(&data[start..], &stats, &odd).map_err(|e| format!("{}: {e}", entry.name))?;
+            if one.is_prefetch && one.codec == Codec::Opus {
+                continue;
+            }
             let Ok(audio) = one.decode() else { continue };
             // doppelt so lang, dann muss alles dahinter rutschen
             let longer = Audio {
@@ -266,6 +449,51 @@ fn bars() {
         Ok(())
     });
     summary(stats, odd);
+}
+
+#[test]
+fn videos_can_be_read() {
+    each(".webm", 40, |_, data| {
+        let video = media::video::Video::open(data).map_err(|e| e.to_string())?;
+        if video.width < 100 || video.height < 100 || !(0.1..2000.0).contains(&video.seconds) {
+            return Err(format!("{video:?}"));
+        }
+        Ok(())
+    });
+}
+
+/// Aus dem ganzen Klang muss genau der Anfang werden, der im Original dabei ist.
+#[test]
+fn beginnings_match_the_game() {
+    let Some(root) = std::env::var_os("PURAH_TEST_DUMPS") else {
+        return;
+    };
+    let folder = Path::new(&root).join("Dump_1.2.1/romfs/Sound/Resource/Stream");
+    let (good, bad) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    each(".bars.zs", 80, |_, data| {
+        let bars = Bars::open(data).map_err(|e| e.to_string())?;
+        for i in 0..bars.entries.len() {
+            let Ok(old) = bars.sound(i) else { continue };
+            let full = fs::read(folder.join(format!("{}.bwav", bars.entries[i].name)));
+            let Some(full) = full.ok().filter(|_| old.is_prefetch && i % 5 == 0) else {
+                continue;
+            };
+            let full = Sound::open(&full).map_err(|e| e.to_string())?;
+            if full.checksum() != old.checksum() {
+                continue;
+            }
+            let new = Sound::open(&full.beginning(old.present).unwrap()).unwrap();
+            let (new, old) = (new.decode().unwrap(), old.decode().unwrap());
+            let same = noise(&old, &new) > 30.0 || new == old;
+            if !same {
+                println!("    {} ist anders", bars.entries[i].name);
+            }
+            if same { &good } else { &bad }.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    });
+    println!("  {good:?} gleich, {bad:?} anders");
+    assert_eq!(bad.into_inner(), 0);
 }
 
 #[test]

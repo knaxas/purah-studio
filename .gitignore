@@ -1,5 +1,6 @@
 # Build output
 /target/
+/meshdec/target/
 *.pdb
 
 # Your own config if you start the editor from here

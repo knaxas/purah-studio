@@ -39,6 +39,79 @@ fn start(name: &str, cache: &Path) -> Option<(Client, PathBuf)> {
     Some((client, root))
 }
 
+/// Ändert nur im Speicher, die Dateien auf der Platte bleiben wie sie sind.
+#[test]
+fn renaming_formatting_and_fixes_work() {
+    let cache = tempfile::tempdir().unwrap();
+    let Some((mut client, root)) = start("sample", cache.path()) else {
+        return;
+    };
+    let main = root.join("code/source/program/main.cpp");
+    let main = PathBuf::from(main.to_string_lossy().replace('/', "\\"));
+    let own = "\nstruct Kiste { int inhalt; };\nint   zaehle(int links, float rechts) {\n  Kiste k{links};\n  return k.inhalt }\nint nutze() { return zaehle(1, 2.0f); }\n";
+    let text = fs::read_to_string(&main).unwrap().replace("\r\n", "\n");
+    let first = text.lines().count();
+    client.open(&main, &(text + own));
+    let wait = |client: &mut Client, wanted: &dyn Fn(&Event) -> bool| {
+        let begin = Instant::now();
+        while begin.elapsed() < Duration::from_secs(60) {
+            for event in client.poll() {
+                if wanted(&event) {
+                    return event;
+                }
+            }
+            sleep(Duration::from_millis(20));
+        }
+        panic!("keine Antwort");
+    };
+    let broken = wait(
+        &mut client,
+        &|e| matches!(e, Event::Problems { problems, .. } if !problems.is_empty()),
+    );
+    let Event::Problems { problems, .. } = broken else {
+        unreachable!()
+    };
+    let missing = problems
+        .iter()
+        .find(|p| p.message.to_lowercase().contains("expected ';'"));
+    let missing = missing.unwrap_or_else(|| panic!("{problems:?}")).clone();
+    client.fixes(&main, missing.range, std::slice::from_ref(&missing));
+    let Event::Fixes(_, fixes) = wait(&mut client, &|e| matches!(e, Event::Fixes(..))) else {
+        unreachable!()
+    };
+    assert!(!fixes.is_empty());
+    let edits = client.apply(fixes[0].clone()).expect("fertige Änderung");
+    assert_eq!(edits[0].0, main);
+    assert_eq!(edits[0].1[0].text, ";");
+
+    let call = own.lines().position(|l| l.contains("nutze")).unwrap() + first;
+    let at = |column: usize| Position { line: call, column };
+    client.request(Request::Signature, &main, at(31));
+    let Event::Signature(_, Some(help)) = wait(&mut client, &|e| matches!(e, Event::Signature(..)))
+    else {
+        panic!("keine Parameterhilfe")
+    };
+    assert!(help.label.contains("float rechts"), "{help:?}");
+    let (from, to) = help.active.unwrap();
+    let active: String = help.label.chars().skip(from).take(to - from).collect();
+    assert_eq!(active, "float rechts");
+
+    client.rename(&main, at(23), "sammle");
+    let Event::Edits(edits) = wait(&mut client, &|e| matches!(e, Event::Edits(_))) else {
+        unreachable!()
+    };
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].1.len(), 2, "{edits:?}");
+    client.rename(&main, at(23), "geht nicht");
+    wait(&mut client, &|e| matches!(e, Event::Failed(_)));
+
+    client.format(&main, None);
+    let Event::Edits(edits) = wait(&mut client, &|e| matches!(e, Event::Edits(_))) else {
+        unreachable!()
+    };
+    assert!(!edits[0].1.is_empty());
+}
+
 fn no_false_errors(name: &str) {
     let cache = tempfile::tempdir().unwrap();
     let Some((mut client, root)) = start(name, cache.path()) else {

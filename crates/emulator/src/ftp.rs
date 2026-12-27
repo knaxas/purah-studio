@@ -111,7 +111,15 @@ impl Ftp {
         for (i, name) in files.iter().enumerate() {
             control.check().map_err(|e| e.to_string())?;
             control.report(name.clone(), Some(i as f32 / files.len() as f32));
-            let path = format!("{target}/{name}");
+            let patch = name.strip_prefix("exefs/").filter(|n| n.ends_with(".ips"));
+            let path = match patch {
+                // patches gehören nicht zu den mods, sondern in einen eigenen ordner
+                Some(file) => {
+                    let own = dist.file_name().unwrap_or_default().to_string_lossy();
+                    format!("/atmosphere/exefs_patches/{own}/{file}")
+                }
+                None => format!("{target}/{name}"),
+            };
             let ends = path.match_indices('/').map(|(i, _)| i).skip(1);
             for end in ends {
                 if made.insert(path[..end].to_owned()) {

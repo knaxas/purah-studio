@@ -28,18 +28,28 @@ jobs:
           cargo fmt --check
           if ($LASTEXITCODE) { exit 1 }
           cargo clippy --workspace --all-targets --locked -- -D warnings
+          if ($LASTEXITCODE) { exit 1 }
+          cargo fmt --check --manifest-path meshdec/Cargo.toml
+          if ($LASTEXITCODE) { exit 1 }
+          cargo clippy --locked --manifest-path meshdec/Cargo.toml -- -D warnings
 
       # tests that need game files or devkitPro are skipped here
       - name: Test
         run: cargo test --workspace --locked
 
       - name: Build
-        run: cargo build --release --locked
+        run: |
+          cargo build --release --locked
+          if ($LASTEXITCODE) { exit 1 }
+          cargo build --release --locked --manifest-path meshdec/Cargo.toml
 
       - name: Pack
         run: |
           New-Item -ItemType Directory pack | Out-Null
-          Copy-Item target/release/purah-studio.exe, README.md, LICENSE pack
+          Copy-Item target/release/purah-studio.exe, target/release/purah-studio-cli.exe, README.md, LICENSE pack
+          Copy-Item meshdec/target/release/meshdec.exe pack
+          Copy-Item meshdec/LICENSE pack/LICENSE-meshdec.txt
+          Copy-Item meshdec/README.md pack/README-meshdec.md
           Copy-Item template/LICENSE pack/LICENSE-template.txt
           ./tools/licenses.ps1 pack/THIRD-PARTY.txt
           Compress-Archive pack/* purah-studio-windows.zip

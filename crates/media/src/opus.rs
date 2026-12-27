@@ -37,12 +37,18 @@ fn check_rate(rate: u32) -> Result<i32> {
 }
 
 pub fn decode(data: &[u8], samples: usize) -> Result<Vec<i16>> {
+    let skip = u32_at(data, 0x1c)? as usize;
+    let mut out = decode_all(data, samples + skip)?;
+    out.drain(..skip.min(out.len()));
+    Ok(out)
+}
+
+pub fn decode_all(data: &[u8], samples: usize) -> Result<Vec<i16>> {
     if u32_at(data, 0)? != 0x8000_0001 || slice(data, 9, 1)? != [1] {
         return fail("The Opus stream has an unknown layout");
     }
     let rate = check_rate(u32_at(data, 0xc)?)?;
     let start = u32_at(data, 0x10)? as usize;
-    let skip = u32_at(data, 0x1c)? as usize;
     let packets = slice(data, start + 8, u32_at(data, start + 4)? as usize)?;
     let mut error = 0;
     // SAFETY: Rate und Kanalzahl sind geprüft, den Fehlerfall fängt der Nullzeiger ab
@@ -53,7 +59,7 @@ pub fn decode(data: &[u8], samples: usize) -> Result<Vec<i16>> {
     let mut out = Vec::new();
     let mut frame = [0i16; MAX_FRAME];
     let mut at = 0;
-    while at + 8 <= packets.len() && out.len() < samples + skip {
+    while at + 8 <= packets.len() && out.len() < samples {
         let size = u32::from_be_bytes(packets[at..at + 4].try_into().expect("4 Bytes")) as usize;
         let packet = slice(packets, at + 8, size)?;
         // SAFETY: Paket und Ausgabe sind so lang wie angegeben
@@ -73,7 +79,6 @@ pub fn decode(data: &[u8], samples: usize) -> Result<Vec<i16>> {
         out.extend(&frame[..count as usize]);
         at += 8 + size;
     }
-    out.drain(..skip.min(out.len()));
     out.truncate(samples);
     Ok(out)
 }

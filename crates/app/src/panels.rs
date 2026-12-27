@@ -13,7 +13,9 @@ use build::Severity;
 use eframe::egui::{
     ComboBox, Context, Label, RichText, ScrollArea, Sense, TextEdit, TextStyle, Ui,
 };
-use formats::{byml::Byml, sarc::Sarc, zs};
+use formats::{edit::Codec, sarc::Sarc, zs};
+use memchr::memmem;
+pub use project::is_archive;
 use project::{GamePath, Mod, Workspace, index};
 
 use crate::{
@@ -27,6 +29,8 @@ use crate::{
 #[derive(Clone, Debug)]
 pub enum Command {
     Open(Source, Option<(usize, usize)>),
+    /// Öffnen und offen lassen
+    Pin(Source),
     OpenWith(Source, PathBuf),
     Extract(GamePath),
     Replace(GamePath),
@@ -34,6 +38,10 @@ pub enum Command {
     Remove(GamePath),
     Reset(GamePath),
     Compare(GamePath),
+    Form(GamePath),
+    Map(GamePath),
+    NewActor(String),
+    Duplicate(GamePath),
     ShowHex(GamePath),
     SwitchGame(usize),
     NewFile(PathBuf),
@@ -50,13 +58,6 @@ pub enum Command {
 
 /// Zwischenstand, in den Hintergrund-Arbeit schreibt und den die Oberfläche anzeigt
 pub type Live<T> = Arc<Mutex<Vec<T>>>;
-
-pub fn is_archive(name: &str) -> bool {
-    let name = name.strip_suffix(".zs").unwrap_or(name);
-    [".pack", ".sarc", ".blarc", ".genvb", ".bkres"]
-        .iter()
-        .any(|e| name.ends_with(e))
-}
 
 pub fn clickable(ui: &mut Ui, text: RichText) -> bool {
     ui.add(
@@ -117,6 +118,9 @@ impl ProjectFiles {
                 } else {
                     path.parent().unwrap_or(root).to_owned()
                 };
+                if !item.is_container && ui.button("Open and pin").clicked() {
+                    commands.push(Command::Pin(Source::File(path.clone())));
+                }
                 if ui.button("New file …").clicked() {
                     commands.push(Command::NewFile(folder));
                 }
@@ -395,10 +399,20 @@ fn game_menu(
     if ui.button("Open").clicked() {
         commands.push(Command::Open(Source::Game(path.clone()), None));
     }
+    if !is_archive(&path.0) && ui.button("Open and pin").clicked() {
+        commands.push(Command::Pin(Source::Game(path.clone())));
+    }
     if ui.button("Open in hex editor").clicked() {
         commands.push(Command::ShowHex(path.clone()));
     }
     let name = path.name().trim_end_matches(".zs").to_lowercase();
+    if (name.ends_with(".byml") || name.ends_with(".bgyml")) && ui.button("Open as form").clicked()
+    {
+        commands.push(Command::Form(path.clone()));
+    }
+    if name.ends_with(".bcett.byml") && ui.button("Open on the map").clicked() {
+        commands.push(Command::Map(path.clone()));
+    }
     let fits = |p: &&project::Program| {
         p.extensions
             .iter()
@@ -411,6 +425,15 @@ fn game_menu(
         }
     }
     ui.separator();
+    let actor = path.0.strip_prefix("Pack/Actor/");
+    if let Some(actor) = actor.and_then(|a| a.strip_suffix(".pack.zs"))
+        && ui.button("New actor from this …").clicked()
+    {
+        commands.push(Command::NewActor(actor.to_owned()));
+    }
+    if ui.button("Duplicate …").clicked() {
+        commands.push(Command::Duplicate(path.clone()));
+    }
     if ui.button("Save unpacked …").clicked() {
         commands.push(Command::Extract(path.clone()));
     }
@@ -428,7 +451,7 @@ fn game_menu(
         if ui.button("Compare with original").clicked() {
             commands.push(Command::Compare(path.clone()));
         }
-        let text = format!("Reset {} …", GamePath(path.outer().into()).name());
+        let text = format!("Reset {} …", path.name());
         if ui.button(text).clicked() {
             commands.push(Command::Reset(path.clone()));
         }
@@ -471,10 +494,7 @@ impl Search {
                 let own = workspace.overlay.as_ref().and_then(|o| index(o).ok());
                 let known: BTreeSet<String> = names.iter().cloned().collect();
                 names.extend(own.into_iter().flatten().filter(|n| !known.contains(n)));
-                names.retain(|n| {
-                    let kind = [".byml.zs", ".pack.zs", ".bgyml", ".byml"];
-                    kind.iter().any(|k| n.ends_with(k)) && n.to_lowercase().contains(&filter)
-                });
+                names.retain(|n| is_searchable(n) && n.to_lowercase().contains(&filter));
                 progress.1.store(names.len(), Ordering::Relaxed);
                 std::thread::scope(|s| {
                     for _ in 0..4 {
@@ -560,7 +580,7 @@ impl Search {
     ) {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.in_game, false, "In the mod");
-            ui.selectable_value(&mut self.in_game, true, "In game files (BYML)");
+            ui.selectable_value(&mut self.in_game, true, "In game files");
         });
         let mut go = false;
         ui.horizontal(|ui| {
@@ -582,7 +602,7 @@ impl Search {
                 TextEdit::singleline(&mut self.filter)
                     .hint_text("Only files whose name contains this, e.g. Pack/Actor"),
             );
-            ui.weak("Case-sensitive. Without a name filter this takes a few minutes.");
+            ui.weak("Values, texts, AI, events and animations. Case-sensitive. Without a name filter this takes a few minutes.");
         }
         if go && !self.query.is_empty() {
             self.start(ui, project, workspace);
@@ -652,11 +672,32 @@ fn collect(source: &Source, text: &str, query: &str, hits: &Live<Hit>) {
     }
 }
 
+fn is_searchable(name: &str) -> bool {
+    let plain = name.strip_suffix(".zs").unwrap_or(name);
+    let kinds = [
+        ".byml", ".bgyml", ".pack", ".sarc", ".msbt", ".ainb", ".asb", ".baev", ".bfevfl", ".genvb",
+    ];
+    kinds.iter().any(|k| plain.ends_with(k))
+}
+
 fn search_data(workspace: &Workspace, path: &GamePath, data: &[u8], query: &str, hits: &Live<Hit>) {
-    // namen und texte stehen in byml am stück drin, also erst grob schauen und nur bei treffern parsen
+    // namen und texte stehen in den dateien am stück drin, also erst grob schauen und nur bei treffern parsen
     let contains = |data: &[u8]| {
-        let query = query.as_bytes();
-        data.windows(query.len()).any(|w| w == query)
+        let name = query.split(": ").next().unwrap_or(query);
+        if data.starts_with(b"MsgStdBn") {
+            let little = data.get(8) == Some(&0xff);
+            let wide = |c: u16| {
+                if little {
+                    c.to_le_bytes()
+                } else {
+                    c.to_be_bytes()
+                }
+            };
+            let wanted: Vec<u8> = name.encode_utf16().flat_map(wide).collect();
+            return memmem::find(data, &wanted).is_some()
+                || memmem::find(data, name.as_bytes()).is_some();
+        }
+        memmem::find(data, name.as_bytes()).is_some()
     };
     if data.starts_with(b"SARC") {
         let Ok(sarc) = Sarc::parse(data) else { return };
@@ -670,11 +711,10 @@ fn search_data(workspace: &Workspace, path: &GamePath, data: &[u8], query: &str,
                 search_data(workspace, &inner, &file.data, query, hits);
             }
         }
-    } else if Byml::is_byml(data)
-        && contains(data)
-        && let Ok(byml) = Byml::parse(data)
+    } else if contains(data)
+        && let Some(Ok((_, text))) = Codec::open(data)
     {
-        collect(&Source::Game(path.clone()), &byml.to_text(), query, hits);
+        collect(&Source::Game(path.clone()), &text, query, hits);
     }
 }
 
@@ -802,5 +842,33 @@ mod tests {
             hit.source.full()
         );
         assert_eq!(hit.line, 1);
+    }
+
+    #[test]
+    fn content_search_finds_texts_and_logic() {
+        let Some(root) = std::env::var_os("PURAH_TEST_DUMPS") else {
+            eprintln!("übersprungen: PURAH_TEST_DUMPS ist nicht gesetzt");
+            return;
+        };
+        let romfs = Path::new(&root).join("Dump_1.0.0/romfs");
+        let workspace = Workspace::open(&romfs, None).unwrap();
+        for (file, query) in [
+            ("Mals/USen.Product.100.sarc.zs", "New Game"),
+            (
+                "AI/Assassin_Senior.action.interuptlargedamage.module.ainb",
+                "Assassin_Senior",
+            ),
+            (
+                "Event/EventFlow/Access_KorokForestColosseum.bfevfl.zs",
+                "Access_KorokForestColosseum",
+            ),
+        ] {
+            assert!(is_searchable(file));
+            let path = GamePath(file.into());
+            let hits = Live::default();
+            let data = workspace.read(&path).unwrap();
+            search_data(&workspace, &path, &data, query, &hits);
+            assert!(!hits.lock().unwrap().is_empty(), "{file}");
+        }
     }
 }

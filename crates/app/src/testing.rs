@@ -5,13 +5,15 @@ use std::{
 
 use build::TITLE_ID;
 use eframe::egui::{
-    CollapsingHeader, ComboBox, Context, Label, ProgressBar, RichText, ScrollArea, TextEdit,
-    TextStyle, Ui,
+    Button, CollapsingHeader, ComboBox, Context, DragValue, Label, ProgressBar, RichText,
+    ScrollArea, TextEdit, TextStyle, Ui,
 };
 use emulator::{
     Emulator,
     crash::{Module, Modules, Place, source_lines},
+    expression::{self, KINDS},
     ftp::Ftp,
+    gdb::Watch,
     log::Follower,
     mods::{Collision, Installed, scan},
 };
@@ -19,10 +21,11 @@ use project::Mod;
 use toolchain::{Detector, ToolId};
 
 use crate::{
-    debugger::{Action, Debugger},
+    debugger::{Action, Breakpoint, Debugger, Names, Snapshot},
     document::Source,
     jobs::Job,
     knowledge::Knowledge,
+    live::Wish,
     panels::{Command, clickable},
     shared::{BAD, GOOD, Shared, WARNING},
 };
@@ -56,7 +59,149 @@ struct Overview {
 
 type Places = Result<Vec<Place>, String>;
 
+struct Cheats {
+    follow: bool,
+    last: Option<Instant>,
+    place: [f32; 3],
+    actor: String,
+    hearts: f32,
+    rupees: i32,
+    hour: f32,
+}
+
+impl Cheats {
+    /// Das laufende Spiel ändern, ganz ohne Mod
+    fn ui(&mut self, ui: &mut Ui, state: &Snapshot) -> Option<Wish> {
+        let cheats = self;
+        let mut wish = None;
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Look now").clicked() {
+                wish = Some(Wish::Look);
+            }
+            ui.checkbox(&mut cheats.follow, "Every second")
+                .on_hover_text(
+                    "Stops the game for a tiny moment each time. The map shows Link too.",
+                );
+        });
+        if let Some(live) = &state.live {
+            let mut parts = vec![format!("Version {}", live.version)];
+            if let Some([x, y, z]) = live.position {
+                parts.push(format!("Link at {x:.1} {y:.1} {z:.1}"));
+            }
+            if let Some((now, full)) = live.hearts {
+                parts.push(format!("{now} of {full} hearts"));
+            }
+            if let Some(stamina) = live.stamina {
+                parts.push(format!("Stamina {stamina:.0}"));
+            }
+            if let Some(hour) = live.hour {
+                let minutes = (hour * 60.0) as u32;
+                parts.push(format!("{:02}:{:02}", minutes / 60, minutes % 60));
+            }
+            if let Some(rupees) = live.rupees {
+                parts.push(format!("{rupees} rupees"));
+            }
+            ui.label(parts.join(", "));
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (name, value) in ["x", "y", "z"].into_iter().zip(&mut cheats.place) {
+                let label = ui.label(name);
+                ui.add(DragValue::new(value).speed(1.0))
+                    .labelled_by(label.id);
+            }
+            if ui.button("Teleport Link").clicked() {
+                wish = Some(Wish::Teleport(cheats.place));
+            }
+            if let Some(place) = state.live.as_ref().and_then(|l| l.position)
+                && ui.button("Take his place").clicked()
+            {
+                cheats.place = place;
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            let label = ui.label("Actor");
+            let name = TextEdit::singleline(&mut cheats.actor).desired_width(170.0);
+            ui.add(name).labelled_by(label.id);
+            let name = cheats.actor.trim();
+            let valid = |c: char| c.is_ascii_alphanumeric() || c == '_';
+            let valid = (1..64).contains(&name.len()) && name.chars().all(valid);
+            if ui.add_enabled(valid, Button::new("Spawn it")).clicked() {
+                wish = Some(Wish::Spawn(name.into(), 1.0));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            let hearts = DragValue::new(&mut cheats.hearts).range(0.25..=40.0);
+            let label = ui.label("Hearts");
+            ui.add(hearts.speed(0.25)).labelled_by(label.id);
+            if ui.button("Set hearts").clicked() {
+                wish = Some(Wish::Hearts(cheats.hearts));
+            }
+            let label = ui.label("Rupees");
+            let rupees = DragValue::new(&mut cheats.rupees).range(-999_999..=999_999);
+            ui.add(rupees).labelled_by(label.id);
+            if ui.button("Add rupees").clicked() {
+                wish = Some(Wish::Rupees(cheats.rupees));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            let hour = DragValue::new(&mut cheats.hour).range(0.0..=23.9);
+            let label = ui.label("Hour");
+            ui.add(hour.speed(0.1)).labelled_by(label.id);
+            if ui.button("Set hour").clicked() {
+                wish = Some(Wish::Hour(cheats.hour));
+            }
+            for (name, number) in [
+                ("Clear", 0),
+                ("Cloudy", 1),
+                ("Rain", 2),
+                ("Heavy rain", 3),
+                ("Thunder", 6),
+                ("Storm", 7),
+            ] {
+                if ui.button(name).clicked() {
+                    wish = Some(Wish::Weather(number));
+                }
+            }
+        });
+        ui.weak("The game changes the weather back after a moment. Better save before you try things here.");
+        wish
+    }
+}
+
+impl Default for Cheats {
+    fn default() -> Self {
+        Self {
+            follow: false,
+            last: None,
+            place: [0.0; 3],
+            actor: "Item_Fruit_A".into(),
+            hearts: 3.0,
+            rupees: 100,
+            hour: 12.0,
+        }
+    }
+}
+
 /// Alles zum Ausprobieren: Emulator, Log, Absturzsuche, Debugger, Switch
+/// Eingaben für Speicher schreiben und beobachten
+struct Write {
+    to: String,
+    kind: &'static str,
+    value: String,
+    watch: Watch,
+}
+
+impl Default for Write {
+    fn default() -> Self {
+        Self {
+            to: String::new(),
+            kind: "u32",
+            value: String::new(),
+            watch: Watch::Write,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Testing {
     programs: Option<Programs>,
@@ -76,8 +221,14 @@ pub struct Testing {
     error: Option<String>,
     installed: Option<Vec<Overview>>,
     debugger: Option<Debugger>,
+    cheats: Cheats,
     seen_modules: String,
     breakpoint: String,
+    condition: String,
+    values: Vec<String>,
+    new_value: String,
+    memory: String,
+    write: Write,
     password: String,
     upload: Option<Job<Result<usize, String>>>,
     uploaded: Option<Result<usize, String>>,
@@ -106,6 +257,7 @@ impl Testing {
 
     /// Das Log liest auch mit, wenn die Seite zu ist, sonst fehlen später die Modul-Adressen.
     pub fn update(&mut self, ctx: &Context, shared: &Shared) {
+        self.keep_looking(ctx);
         if let Some(result) = self.finding.as_ref().and_then(Job::poll) {
             self.finding = None;
             self.programs = Some(result.unwrap_or_default());
@@ -505,6 +657,18 @@ impl Testing {
                 if ui.button("Step").clicked() {
                     action = Some(Action::Step);
                 }
+                let over = ui
+                    .button("Step over")
+                    .on_hover_text("Runs called functions at once");
+                if over.clicked() {
+                    action = Some(Action::Over);
+                }
+                let out = ui
+                    .button("Step out")
+                    .on_hover_text("Runs until this function returns");
+                if out.clicked() {
+                    action = Some(Action::Out);
+                }
                 ComboBox::from_label("Thread")
                     .selected_text(&state.thread)
                     .show_ui(ui, |ui| {
@@ -530,22 +694,49 @@ impl Testing {
                 TextEdit::singleline(&mut self.breakpoint)
                     .hint_text("Breakpoint: main+0x9dcda4, subsdk9+0x… or symbol name"),
             );
+            ui.add(
+                TextEdit::singleline(&mut self.condition)
+                    .hint_text("only if, like w1 == 5 && f32[x0+0x10] > 1"),
+            );
             if ui.button("Set").clicked() {
-                match self.breakpoint_address(shared, knowledge) {
-                    Some(address) => action = Some(Action::Breakpoint(address, true)),
+                match self.address_of(shared, knowledge, &self.breakpoint) {
+                    Some(address) => {
+                        let point = Breakpoint {
+                            address,
+                            names: self.names(shared, knowledge, &self.condition),
+                            condition: self.condition.clone(),
+                            hits: 0,
+                        };
+                        action = Some(Action::Breakpoint(point, true));
+                    }
                     None => self.error = Some("This breakpoint is unknown.".into()),
                 }
             }
         });
-        for address in &state.breakpoints {
+        for point in &state.breakpoints {
             ui.horizontal(|ui| {
                 if ui.small_button("Remove").clicked() {
-                    action = Some(Action::Breakpoint(*address, false));
+                    action = Some(Action::Breakpoint(point.clone(), false));
                 }
-                let name = self.name_of(shared, knowledge, *address);
-                ui.monospace(format!("{address:#x} {name}"));
+                let name = self.name_of(shared, knowledge, point.address);
+                let mut text = format!("{:#x} {name}", point.address);
+                if !point.condition.is_empty() {
+                    text += &format!("  if {}", point.condition);
+                }
+                ui.monospace(text);
+                ui.weak(format!("{} hits", point.hits));
             });
         }
+        CollapsingHeader::new("Live")
+            .default_open(true)
+            .show(ui, |ui| {
+                if !self.is_live() {
+                    ui.weak("Needs the module locations from the log.");
+                } else if let Some(wish) = self.cheats.ui(ui, &state) {
+                    self.wish(wish);
+                }
+            });
+        self.memory_ui(ui, shared, knowledge, &state, &mut action);
         if let (Some(debugger), Some(action)) = (&self.debugger, action) {
             debugger.send(action);
         }
@@ -579,8 +770,199 @@ impl Testing {
         }
     }
 
-    fn breakpoint_address(&self, shared: &Shared, knowledge: &Knowledge) -> Option<u64> {
-        let text = self.breakpoint.trim();
+    /// Wo Link gerade ist, falls das Spiel verbunden ist
+    pub fn link(&self) -> Option<[f32; 3]> {
+        self.debugger.as_ref()?.state().live?.position
+    }
+
+    pub fn is_live(&self) -> bool {
+        let state = self.debugger.as_ref().map(Debugger::state);
+        state.is_some_and(|s| s.is_connected) && self.modules.base(&Module::Game).is_some()
+    }
+
+    pub fn wish(&mut self, wish: Wish) {
+        let base = self.modules.base(&Module::Game);
+        if let (Some(debugger), Some(base)) = (&self.debugger, base) {
+            debugger.send(Action::Live(base, wish));
+        }
+    }
+
+    /// Schaut jede Sekunde nach, auch wenn gerade nur die Karte offen ist.
+    fn keep_looking(&mut self, ctx: &Context) {
+        if !self.cheats.follow || !self.is_live() {
+            return;
+        }
+        let running = self.debugger.as_ref().is_some_and(|d| d.state().is_running);
+        let due = self
+            .cheats
+            .last
+            .is_none_or(|l| l.elapsed() > Duration::from_secs(1));
+        if running && due {
+            self.cheats.last = Some(Instant::now());
+            self.wish(Wish::Look);
+        }
+        ctx.request_repaint_after(Duration::from_secs(1));
+    }
+
+    /// Werte beobachten, Speicher ansehen und ändern
+    fn memory_ui(
+        &mut self,
+        ui: &mut Ui,
+        shared: &Shared,
+        knowledge: &Knowledge,
+        state: &Snapshot,
+        action: &mut Option<Action>,
+    ) {
+        ui.strong("Values");
+        let before = self.values.len();
+        let mut removed = None;
+        for (i, text) in self.values.iter().enumerate() {
+            ui.horizontal(|ui| {
+                if ui.small_button("Remove").clicked() {
+                    removed = Some(i);
+                }
+                ui.monospace(text);
+                match state.values.iter().find(|v| v.0 == *text).map(|v| &v.1) {
+                    Some(Ok(value)) => _ = ui.monospace(value),
+                    Some(Err(e)) => _ = ui.colored_label(BAD, e),
+                    None => _ = ui.weak("shown at the next stop"),
+                }
+            });
+        }
+        if let Some(i) = removed {
+            self.values.remove(i);
+        }
+        ui.horizontal(|ui| {
+            let field = TextEdit::singleline(&mut self.new_value)
+                .hint_text("x0, u32[x0+0x10], f32[symbol] or [sp]");
+            let label = ui.label("Value");
+            ui.add(field).labelled_by(label.id);
+            let new = self.new_value.trim();
+            if ui.button("Add").clicked()
+                && !new.is_empty()
+                && !self.values.iter().any(|v| v == new)
+            {
+                self.values.push(new.into());
+                self.new_value.clear();
+            }
+        });
+        if self.values.len() != before {
+            let names = self.names(shared, knowledge, &self.values.join(" + "));
+            *action = Some(Action::Values(self.values.clone(), names));
+        }
+
+        ui.strong("Memory");
+        ui.horizontal(|ui| {
+            let label = ui.label("Address");
+            let field = TextEdit::singleline(&mut self.memory).hint_text("[x0] or 0x80004000");
+            ui.add(field).labelled_by(label.id);
+            if ui.button("Show").clicked() {
+                let names = self.names(shared, knowledge, &self.memory);
+                *action = Some(Action::Memory(self.memory.clone(), names));
+            }
+            if let Some((at, _)) = &state.memory {
+                for (text, to) in [("Up", at.wrapping_sub(256)), ("Down", at.wrapping_add(256))] {
+                    if ui.button(text).clicked() {
+                        let names = Names::default();
+                        *action = Some(Action::Memory(format!("{to:#x}"), names));
+                    }
+                }
+            }
+        });
+        if let Some((at, data)) = &state.memory {
+            for (i, row) in data.chunks(16).enumerate() {
+                let hex: Vec<String> = row.iter().map(|b| format!("{b:02x}")).collect();
+                let plain = |b: &u8| {
+                    if (32..127).contains(b) {
+                        *b as char
+                    } else {
+                        '.'
+                    }
+                };
+                let text: String = row.iter().map(plain).collect();
+                ui.monospace(format!(
+                    "{:012x}  {}  {text}",
+                    at + i as u64 * 16,
+                    hex.join(" ")
+                ));
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            let write = &mut self.write;
+            ComboBox::from_id_salt("zahlenart")
+                .selected_text(write.kind)
+                .width(50.0)
+                .show_ui(ui, |ui| {
+                    for (kind, _) in KINDS {
+                        ui.selectable_value(&mut write.kind, kind, kind);
+                    }
+                });
+            let to = TextEdit::singleline(&mut write.to).hint_text("address or register");
+            ui.add(to.desired_width(160.0));
+            ui.label("=");
+            let value = TextEdit::singleline(&mut write.value).hint_text("new value");
+            ui.add(value.desired_width(100.0));
+            if ui.button("Write").clicked() {
+                let write = &self.write;
+                let both = format!("{} + {}", write.to, write.value);
+                *action = Some(Action::Write {
+                    to: write.to.clone(),
+                    kind: write.kind,
+                    value: write.value.clone(),
+                    names: self.names(shared, knowledge, &both),
+                });
+            }
+            ui.separator();
+            ui.label("Stop when it is");
+            for (kind, text) in [
+                (Watch::Write, "written"),
+                (Watch::Read, "read"),
+                (Watch::Both, "either"),
+            ] {
+                ui.selectable_value(&mut self.write.watch, kind, text);
+            }
+            let watch = ui.button("Watch").on_hover_text(
+                "Stops as soon as the game touches this address. Not every emulator can do that.",
+            );
+            if watch.clicked() {
+                let size = KINDS.iter().find(|k| k.0 == self.write.kind);
+                let size = size.map_or(4, |k| k.1 as u64);
+                match self.address_of(shared, knowledge, &self.write.to) {
+                    Some(at) => *action = Some(Action::Watch(at, size, self.write.watch, true)),
+                    None => self.error = Some("Watching needs a plain address or a symbol.".into()),
+                }
+            }
+        });
+        for (at, size, kind) in &state.watches {
+            ui.horizontal(|ui| {
+                if ui.small_button("Remove").clicked() {
+                    *action = Some(Action::Watch(*at, *size, *kind, false));
+                }
+                ui.monospace(format!("{at:#x}, {size} bytes"));
+            });
+        }
+    }
+
+    /// Schlägt alle Symbole nach, die in einem Ausdruck stehen.
+    fn names(&self, shared: &Shared, knowledge: &Knowledge, text: &str) -> Names {
+        let words = expression::words(text).into_iter();
+        words
+            .filter_map(|w| {
+                let at = self.address_of(shared, knowledge, &w)?;
+                Some((w, at))
+            })
+            .collect()
+    }
+
+    fn address_of(&self, shared: &Shared, knowledge: &Knowledge, text: &str) -> Option<u64> {
+        let text = text.trim();
+        if let Some(hex) = text.strip_prefix("0x") {
+            return u64::from_str_radix(hex, 16).ok();
+        }
+        // nur der name vom modul meint seinen anfang
+        if let Some(found) = self.modules.find(&format!("{text}+0x0")) {
+            return self.modules.base(&found.module);
+        }
         if let Some(found) = self.modules.find(text) {
             return Some(self.modules.base(&found.module)? + u64::from(found.offset));
         }
@@ -713,5 +1095,51 @@ impl Testing {
         if let Some((module, offset)) = wanted {
             self.resolve(ui.ctx(), shared, project, knowledge, &module, offset);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    use super::*;
+    use crate::live::Live;
+
+    #[test]
+    fn live_buttons_ask_for_the_right_things() {
+        let live = Live {
+            position: Some([1.0, 2.0, 3.0]),
+            hour: Some(12.5),
+            ..Live::default()
+        };
+        let state = Snapshot {
+            live: Some(live),
+            ..Snapshot::default()
+        };
+        let start = (Cheats::default(), Vec::new());
+        let mut w = Harness::new_ui_state(
+            move |ui, (cheats, all): &mut (Cheats, Vec<Wish>)| {
+                all.extend(cheats.ui(ui, &state));
+            },
+            start,
+        );
+        for name in [
+            "Take his place",
+            "Teleport Link",
+            "Spawn it",
+            "Set hour",
+            "Rain",
+        ] {
+            w.get_by_label(name).click();
+            w.run();
+        }
+        let wanted = [
+            Wish::Teleport([1.0, 2.0, 3.0]),
+            Wish::Spawn("Item_Fruit_A".into(), 1.0),
+            Wish::Hour(12.0),
+            Wish::Weather(2),
+        ];
+        assert_eq!(w.state().1, wanted);
+        assert!(w.query_by_label_contains("12:30").is_some());
     }
 }

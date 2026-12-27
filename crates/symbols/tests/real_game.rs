@@ -109,3 +109,39 @@ fn elf_matches_the_reference() {
     let reference = fs::read(root.join("sample/ghidra/main_1.0.0.elf")).unwrap();
     assert!(nso.to_elf().unwrap() == reference, "ELF weicht ab");
 }
+
+/// Beide Spalten der Vorlage gegen die echten Programme. Was der Porter nicht findet, zählt nicht.
+#[test]
+fn template_fits_both_versions() {
+    let Some(root) = root() else { return };
+    let load = |v: &str| Nso::load(&root.join(format!("Dump_{v}/ExeFS/main"))).unwrap();
+    let (from, to) = (load("1.0.0"), load("1.2.1"));
+    let functions = &[];
+    let (from, to) = (&from, &to);
+    let porter = Porter {
+        from,
+        to,
+        functions,
+    };
+    let text = include_str!("../../../template/code/source/program/totk.hpp");
+    let mut found = 0;
+    for line in text.lines() {
+        let Some((_, rest)) = line.split_once("constexpr ByVersion ") else {
+            continue;
+        };
+        let numbers = offsets_in(rest);
+        let [(_, old), (_, new)] = numbers[..] else {
+            continue;
+        };
+        if let Some(port) = porter.port(porter.kind_of(old), old) {
+            assert_eq!(port.offset, new, "{line}");
+            found += 1;
+        }
+    }
+    assert!(found > 30, "{found}");
+    // daran erkennt der mod die version
+    for (nso, size) in [(from, 0x2aa6a10), (to, 0x2b19a50)] {
+        assert_eq!(nso.text.len() * 4, size);
+        assert!(text.contains(&format!("size >= {size:#x}")));
+    }
+}

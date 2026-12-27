@@ -42,3 +42,13 @@ In the lists every entry has a dot:
 - **not sure**: careful, this one is a good guess.
 
 Some names and addresses come from the great work of the totk-lotuskit project by aquacluck. The rest was found and checked with Ghidra.
+
+## One mod for two versions
+
+An address is different in every version of the game. In your code you can write both of them down, the mod takes the right one while it runs:
+
+```cpp top
+constexpr totk::ByVersion EquipChangeState{0x00fabc50, 0x00fa905c}; // 1.0.0, 1.2.1
+```
+
+`EquipChangeState` now works everywhere you would use a number, also in `InstallAtOffset`. The template does the same with everything in `totk.hpp`. Fields can move too: in 1.2.1 everything in an actor from its name on sits 8 bytes further back.

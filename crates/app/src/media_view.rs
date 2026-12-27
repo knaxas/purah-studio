@@ -6,14 +6,16 @@ use std::{
 };
 
 use eframe::egui::{
-    self, Color32, ColorImage, ComboBox, Context, DragValue, Key, Modifiers, ScrollArea, TextEdit,
-    TextureHandle, TextureOptions, Ui, vec2,
+    self, Color32, ColorImage, ComboBox, Context, DragValue, FontFamily, FontId, Key, Modifiers,
+    ScrollArea, TextEdit, TextureHandle, TextureOptions, Ui, vec2,
 };
 use media::{
     bars::Bars,
+    font::Font,
     image::Image,
     sound::{Audio, Sound},
-    texture::Textures,
+    texture::{Pixels, Textures},
+    video::Video,
 };
 
 use crate::{
@@ -26,7 +28,21 @@ enum File {
     Textures(Arc<Textures>),
     Sound(Arc<Sound>),
     Bars(Arc<Bars>, Vec<Row>),
+    Font(Arc<Font>),
+    Picture(Arc<Image>),
+    Video(Video),
 }
+
+/// Was gerade an einem Klang eingestellt wird
+enum Change {
+    Loop(usize, bool, u32, u32),
+    Copy(usize, String),
+}
+
+const PICTURES: [&str; 6] = ["png", "jpg", "jpeg", "bmp", "tga", "webp"];
+const SOUNDS: [&str; 7] = ["wav", "mp3", "ogg", "flac", "m4a", "aac", "aiff"];
+const SAMPLE: &str =
+    "The quick brown fox jumps over the lazy dog\nABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789 !?&%";
 
 /// Zeile in der Tonliste, einmal ausgelesen
 struct Row {
@@ -34,6 +50,8 @@ struct Row {
     info: String,
     can_play: Result<(), String>,
     can_replace: Result<(), String>,
+    /// Nur der Anfang, dann so viele Werte
+    beginning: Option<usize>,
 }
 
 enum Done {
@@ -68,6 +86,14 @@ pub struct MediaView {
     tried: Option<Shown>,
     filter: String,
     playing: Option<(usize, Instant)>,
+    format: Option<Pixels>,
+    new_size: bool,
+    /// Name für eine Kopie in einem Bildarchiv
+    copy_name: String,
+    change: Option<Change>,
+    sample: String,
+    height: f32,
+    font: Option<(u64, FontFamily)>,
 }
 
 fn text(e: media::Error) -> String {
@@ -107,6 +133,19 @@ fn open(data: &[u8]) -> Option<Result<File, String>> {
                 .map_err(text),
         );
     }
+    if Font::detect(data) {
+        return Some(Font::open(data).map(|f| File::Font(f.into())).map_err(text));
+    }
+    if Video::detect(data) {
+        return Some(Video::open(data).map(File::Video).map_err(text));
+    }
+    if data.starts_with(b"\x89PNG") || data.starts_with(&[0xff, 0xd8, 0xff]) {
+        return Some(
+            Image::from_any(data)
+                .map(|i| File::Picture(i.into()))
+                .map_err(text),
+        );
+    }
     if Bars::detect(data) {
         return Some(Bars::open(data).map(bars).map_err(text));
     }
@@ -122,6 +161,7 @@ fn bars(bars: Bars) -> File {
             info: String::new(),
             can_play: nothing(),
             can_replace: nothing(),
+            beginning: None,
         };
         match sound {
             Ok(sound) => {
@@ -130,7 +170,11 @@ fn bars(bars: Bars) -> File {
                     row.info += ", only the beginning is here";
                 }
                 row.can_replace = sound.can_replace().map_err(text);
-                row.can_play = row.can_replace.clone();
+                row.can_play = match sound.present {
+                    0 => Err("The sound is in the folder Sound/Resource/Stream".into()),
+                    _ => Ok(()),
+                };
+                row.beginning = sound.is_prefetch.then_some(sound.present);
             }
             Err(e) if entry.sound.is_some() => row.info = e.to_string(),
             Err(_) => row.info = "no sound".into(),
@@ -167,6 +211,13 @@ impl MediaView {
             tried: None,
             filter: String::new(),
             playing: None,
+            format: None,
+            new_size: false,
+            copy_name: String::new(),
+            change: None,
+            sample: SAMPLE.into(),
+            height: 32.0,
+            font: None,
         }))
     }
 
@@ -195,6 +246,9 @@ impl MediaView {
             File::Textures(t) => format!("{}   {} texture(s)", t.name(), t.list.len()),
             File::Sound(s) => format!("BWAV   {}", length(s)),
             File::Bars(b, _) => format!("BARS   {} sounds", b.entries.len()),
+            File::Font(f) => format!("Font   {}", f.ending().to_uppercase()),
+            File::Picture(i) => format!("Picture   {} x {}", i.width, i.height),
+            File::Video(v) => format!("Video   {} x {}", v.width, v.height),
         }
     }
 
@@ -225,7 +279,7 @@ impl MediaView {
         match &self.file {
             File::Sound(s) => Ok(Sound::clone(s)),
             File::Bars(b, _) => b.sound(index).map_err(text),
-            File::Textures(_) => Err("This is not a sound".into()),
+            _ => Err("This is not a sound".into()),
         }
     }
 
@@ -240,9 +294,12 @@ impl MediaView {
 
     pub fn accepts(&self, path: &Path) -> bool {
         let extension = path.extension().unwrap_or_default().to_ascii_lowercase();
-        match self.file {
-            File::Textures(_) => extension == "png",
-            File::Sound(_) => extension == "wav",
+        let extension = extension.to_string_lossy();
+        match &self.file {
+            File::Textures(_) | File::Picture(_) => PICTURES.contains(&&*extension),
+            File::Sound(_) => SOUNDS.contains(&&*extension),
+            File::Font(font) => extension == font.ending(),
+            File::Video(_) => extension == "webm",
             File::Bars(..) => false,
         }
     }
@@ -261,29 +318,84 @@ impl MediaView {
         match &self.file {
             File::Textures(textures) => {
                 let (textures, layer) = (textures.clone(), self.layer);
+                let (format, new_size) = (self.format, self.new_size);
                 self.start(ctx, move || {
-                    let image = Image::from_png(&read()?).map_err(text)?;
-                    let new = textures.replace(index, layer, &image).map_err(text)?;
+                    let mut image = Image::from_any(&read()?).map_err(text)?;
+                    let old = &textures.list[index];
+                    if !new_size {
+                        image = image.scaled(old.width, old.height);
+                    }
+                    let new = match format.or(old.pixels) {
+                        Some(format) if old.layers == 1 => textures.rebuild(index, format, &image),
+                        _ => textures.replace(index, layer, &image),
+                    };
+                    Ok(Done::File(new.map_err(text)?))
+                });
+            }
+            File::Font(font) => {
+                let font = font.clone();
+                self.start(ctx, move || {
+                    let new = read()?;
+                    // kaputte schriften würden die vorschau abschießen
+                    let bad = |e| format!("This font cannot be read: {e}");
+                    skrifa::FontRef::new(&new).map_err(bad)?;
+                    Ok(Done::File(font.replace(&new).map_err(text)?))
+                });
+            }
+            File::Picture(old) => {
+                let old = old.clone();
+                self.start(ctx, move || {
+                    let image = Image::from_any(&read()?).map_err(text)?;
+                    let image = image.scaled(old.width, old.height);
+                    Ok(Done::File(image.to_png().map_err(text)?))
+                });
+            }
+            File::Video(_) => {
+                self.start(ctx, move || {
+                    let new = read()?;
+                    if !Video::detect(&new) {
+                        return Err("Only WebM videos work".into());
+                    }
                     Ok(Done::File(new))
                 });
             }
             File::Sound(sound) => {
                 let sound = sound.clone();
                 self.start(ctx, move || {
-                    let audio = Audio::from_wav(&read()?).map_err(text)?;
+                    let audio = Audio::from_any(&read()?).map_err(text)?;
                     Ok(Done::File(sound.replace(audio).map_err(text)?))
                 });
             }
             File::Bars(bars, _) => {
                 let bars = bars.clone();
                 self.start(ctx, move || {
-                    let audio = Audio::from_wav(&read()?).map_err(text)?;
+                    let audio = Audio::from_any(&read()?).map_err(text)?;
                     let sound = bars.sound(index).and_then(|s| s.replace(audio));
                     let new = sound.and_then(|s| bars.replace(index, &s)).map_err(text)?;
                     Ok(Done::File(new))
                 });
             }
         }
+    }
+
+    /// Holt sich aus dem ganzen Klang den Anfang für die Sammlung.
+    fn take_beginning(&mut self, ctx: &Context, index: usize, samples: usize, path: PathBuf) {
+        let File::Bars(bars, _) = &self.file else {
+            return;
+        };
+        let bars = bars.clone();
+        self.start(ctx, move || {
+            let data = fs::read(&path);
+            let data = data.map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
+            let full = Sound::open(&data).map_err(text)?;
+            let new = full.beginning(samples).map_err(text)?;
+            Ok(Done::File(bars.replace(index, &new).map_err(text)?))
+        });
+    }
+
+    fn apply(&mut self, result: media::Result<Vec<u8>>) {
+        let result = result.map_err(text).and_then(|data| self.change(data));
+        self.message = Some(result.map(|()| "Changed. Ctrl+Z undoes it.".into()));
     }
 
     fn poll(&mut self, ctx: &Context) {
@@ -299,7 +411,7 @@ impl MediaView {
             }
             Ok(Done::File(data)) => Some(
                 self.change(data)
-                    .map(|()| "Replaced. Ctrl+Z undoes it.".into()),
+                    .map(|()| "Changed. Ctrl+Z undoes it.".into()),
             ),
             Ok(Done::Play(index, audio)) => {
                 let seconds = audio.len() as f64 / f64::from(audio.rate.max(1));
@@ -336,11 +448,183 @@ impl MediaView {
                 let info = length(sound);
                 let can = sound.can_replace().map_err(text);
                 ui.label(info);
-                ui.horizontal(|ui| self.sound_buttons(ui, 0, "klang", &can, &can));
+                let play = match sound.present {
+                    0 => can.clone(),
+                    _ => Ok(()),
+                };
+                ui.horizontal(|ui| self.sound_buttons(ui, 0, "klang", &play, &can));
+                self.changes(ui);
                 self.messages(ui);
             }
             File::Bars(..) => self.list(ui),
+            File::Font(font) => {
+                let font = font.clone();
+                self.font(ui, &font);
+            }
+            File::Picture(image) => {
+                let shown = (self.now.0, 0, 0, 0);
+                if self.picture.as_ref().is_none_or(|p| p.0 != shown) {
+                    self.picture = Some((shown, Image::clone(image)));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    self.replace_button(ui, "Picture", &PICTURES);
+                    self.zoom(ui);
+                    self.messages(ui);
+                });
+                self.picture(ui);
+            }
+            File::Video(video) => {
+                let video = video.clone();
+                self.video(ui, &video);
+            }
         }
+    }
+
+    fn replace_button(&mut self, ui: &mut Ui, kind: &str, endings: &[&str]) {
+        let can = match self.read_only {
+            true => Err("Open a mod to make changes.".to_owned()),
+            false => Ok(()),
+        };
+        let idle = self.job.is_none();
+        let button = ui.add_enabled(idle && can.is_ok(), egui::Button::new("Replace …"));
+        if explain(button, &can).clicked()
+            && let Some(path) = rfd::FileDialog::new().add_filter(kind, endings).pick_file()
+        {
+            self.replace(&ui.ctx().clone(), self.texture, path);
+        }
+    }
+
+    fn font(&mut self, ui: &mut Ui, font: &Font) {
+        let ending = font.ending();
+        ui.horizontal_wrapped(|ui| {
+            let save_as = format!("As {} …", ending.to_uppercase());
+            if ui.button(save_as).clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Font", &[ending])
+                    .set_file_name(format!("font.{ending}"))
+                    .save_file()
+            {
+                self.message = Some(match save(path, font.data.clone()) {
+                    Ok(_) => Ok("Written".into()),
+                    Err(e) => Err(e),
+                });
+            }
+            self.replace_button(ui, "Font", &[ending]);
+            ui.add(egui::Slider::new(&mut self.height, 8.0..=120.0).text("Size"));
+            self.messages(ui);
+        });
+        let family = match &self.font {
+            Some((revision, family)) if *revision == self.now.0 => family.clone(),
+            _ => {
+                if let Err(e) = skrifa::FontRef::new(&font.data) {
+                    ui.colored_label(BAD, format!("This font cannot be read: {e}"));
+                    return;
+                }
+                // gleicher inhalt, gleicher name, sonst lädt egui die ewig neu
+                let mut hash = std::hash::DefaultHasher::new();
+                std::hash::Hash::hash(&font.data, &mut hash);
+                let name = format!("preview {:x}", std::hash::Hasher::finish(&hash));
+                let family = FontFamily::Name(name.as_str().into());
+                ui.ctx().add_font(egui::epaint::text::FontInsert::new(
+                    &name,
+                    egui::FontData::from_owned(font.data.clone()),
+                    vec![egui::epaint::text::InsertFontFamily {
+                        family: family.clone(),
+                        priority: egui::epaint::text::FontPriority::Highest,
+                    }],
+                ));
+                self.font = Some((self.now.0, family));
+                // die neue schrift gibt es erst im nächsten bild
+                ui.ctx().request_repaint();
+                return;
+            }
+        };
+        ScrollArea::both()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let edit = TextEdit::multiline(&mut self.sample)
+                    .font(FontId::new(self.height, family))
+                    .desired_width(f32::INFINITY);
+                ui.add(edit).on_hover_text("Type something to try the font");
+            });
+    }
+
+    fn video(&mut self, ui: &mut Ui, video: &Video) {
+        ui.label(format!(
+            "{} x {}, {:.1} s, {}",
+            video.width,
+            video.height,
+            video.seconds,
+            video.codecs.join(", ")
+        ));
+        ui.horizontal(|ui| {
+            if ui.button("Play in another program").clicked() {
+                let path = std::env::temp_dir().join("purah-studio-preview.webm");
+                let result = fs::write(&path, &**self.data());
+                let result =
+                    result.and_then(|()| std::process::Command::new("explorer").arg(&path).spawn());
+                self.message = result.err().map(|e| Err(e.to_string()));
+            }
+            self.replace_button(ui, "WebM", &["webm"]);
+            self.messages(ui);
+        });
+        ui.weak("The game wants VP9 in a WebM file with the same size and frame rate as before.");
+    }
+
+    fn zoom(&mut self, ui: &mut Ui) {
+        ui.checkbox(&mut self.opaque, "Ignore transparency");
+        for (zoom, name) in [(0.0, "Fit"), (1.0, "100 %"), (4.0, "400 %")] {
+            ui.selectable_value(&mut self.zoom, zoom, name);
+        }
+    }
+
+    /// Eingabezeile für Schleife oder neuen Eintrag
+    fn changes(&mut self, ui: &mut Ui) {
+        let Some(mut change) = self.change.take() else {
+            return;
+        };
+        let (mut apply, mut keep) = (false, true);
+        ui.horizontal_wrapped(|ui| {
+            match &mut change {
+                Change::Loop(index, on, start, end) => {
+                    let total = self.sound(*index).map_or(0, |s| s.samples as u32);
+                    ui.checkbox(on, "Repeat");
+                    ui.add_enabled_ui(*on, |ui| {
+                        ui.label("from");
+                        ui.add(DragValue::new(start).range(0..=total).speed(100.0));
+                        ui.label("to");
+                        ui.add(DragValue::new(end).range(0..=total).speed(100.0));
+                        ui.weak(format!("of {total} samples"));
+                    });
+                }
+                Change::Copy(_, name) => {
+                    let label = ui.label("Name of the new entry");
+                    ui.add(TextEdit::singleline(name).desired_width(260.0))
+                        .labelled_by(label.id);
+                }
+            }
+            apply = ui.button("Apply").clicked();
+            keep = !ui.button("Cancel").clicked();
+        });
+        if !apply {
+            self.change = keep.then_some(change);
+            return;
+        }
+        let result = match (&change, &self.file) {
+            (Change::Copy(index, name), File::Bars(bars, _)) => bars.add(*index, name.trim()),
+            (Change::Loop(_, on, start, end), File::Sound(sound)) => {
+                sound.with_loop(on.then_some((*start, *end)))
+            }
+            (Change::Loop(index, on, start, end), File::Bars(bars, _)) => bars
+                .sound(*index)
+                .and_then(|s| s.with_loop(on.then_some((*start, *end))))
+                .and_then(|new| bars.replace(*index, &new)),
+            _ => return,
+        };
+        if result.is_err() {
+            self.change = Some(change);
+        }
+        self.apply(result);
     }
 
     fn messages(&self, ui: &mut Ui) {
@@ -394,10 +678,17 @@ impl MediaView {
         let button = ui.add_enabled(idle && can_replace.is_ok(), egui::Button::new("Replace …"));
         if explain(button, can_replace).clicked()
             && let Some(path) = rfd::FileDialog::new()
-                .add_filter("WAV", &["wav"])
+                .add_filter("Sound", &SOUNDS)
                 .pick_file()
         {
             self.replace(&ctx, index, path);
+        }
+        let button = ui.add_enabled(idle && !self.read_only, egui::Button::new("Loop …"));
+        if button.clicked()
+            && let Ok(sound) = self.sound(index)
+        {
+            let (start, end) = sound.looped.unwrap_or((0, sound.samples as u32));
+            self.change = Some(Change::Loop(index, sound.looped.is_some(), start, end));
         }
     }
 
@@ -407,6 +698,7 @@ impl MediaView {
             ui.add(TextEdit::singleline(&mut self.filter).desired_width(220.0));
             self.messages(ui);
         });
+        self.changes(ui);
         let File::Bars(bars, rows) = &mut self.file else {
             return;
         };
@@ -425,6 +717,10 @@ impl MediaView {
                     ui.push_id(i, |ui| {
                         ui.horizontal(|ui| {
                             self.sound_buttons(ui, *i, &row.name, &row.can_play, &row.can_replace);
+                            let idle = self.job.is_none() && !self.read_only;
+                            ui.add_enabled_ui(idle, |ui| {
+                                ui.menu_button("More", |ui| self.more(ui, &bars, *i, row));
+                            });
                             ui.label(&row.name);
                             ui.weak(&row.info);
                             let shared = bars.shared_with(*i);
@@ -437,6 +733,27 @@ impl MediaView {
             });
         if let File::Bars(_, place) = &mut self.file {
             *place = rows;
+        }
+    }
+
+    fn more(&mut self, ui: &mut Ui, bars: &Bars, index: usize, row: &Row) {
+        if ui.button("Copy as new entry …").clicked() {
+            self.change = Some(Change::Copy(index, format!("{}_Copy", row.name)));
+        }
+        if ui.button("Remove entry").clicked() {
+            self.apply(bars.remove(index));
+        }
+        let hint = "Pick the edited file from Sound/Resource/Stream, its beginning goes in here";
+        if let Some(samples) = row.beginning
+            && ui
+                .button("Take the beginning from the full sound …")
+                .on_hover_text(hint)
+                .clicked()
+            && let Some(path) = rfd::FileDialog::new()
+                .add_filter("BWAV", &["bwav"])
+                .pick_file()
+        {
+            self.take_beginning(&ui.ctx().clone(), index, samples, path);
         }
     }
 
@@ -483,10 +800,7 @@ impl MediaView {
                 ui.label("Mip level");
                 ui.add(DragValue::new(&mut self.mip).range(0..=texture.mips - 1));
             }
-            ui.checkbox(&mut self.opaque, "Ignore transparency");
-            for (zoom, name) in [(0.0, "Fit"), (1.0, "100 %"), (4.0, "400 %")] {
-                ui.selectable_value(&mut self.zoom, zoom, name);
-            }
+            self.zoom(ui);
         });
         let wanted = (self.now.0, self.texture, self.layer, self.mip);
         let current = self.picture.as_ref().is_some_and(|p| p.0 == wanted);
@@ -505,17 +819,45 @@ impl MediaView {
             }
             let can = match texture.pixels {
                 _ if self.read_only => Err("Open a mod to make changes.".to_owned()),
-                Some(p) if p.is_writable() => Ok(()),
-                _ => Err("The editor cannot write this image format".to_owned()),
+                Some(_) => Ok(()),
+                _ => Err("The editor does not know this image format".to_owned()),
             };
-            let button =
-                ui.add_enabled(idle && can.is_ok(), egui::Button::new("Replace with PNG …"));
+            let button = ui.add_enabled(idle && can.is_ok(), egui::Button::new("Replace …"));
             if explain(button, &can).clicked()
                 && let Some(path) = rfd::FileDialog::new()
-                    .add_filter("PNG", &["png"])
+                    .add_filter("Picture", &PICTURES)
                     .pick_file()
             {
                 self.replace(&ctx, self.texture, path);
+            }
+            if texture.layers == 1 && can.is_ok() {
+                let name = |p: Option<Pixels>| p.map_or("Same format".into(), |p| p.to_string());
+                ComboBox::from_id_salt("format")
+                    .selected_text(name(self.format))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.format, None, name(None));
+                        for pixels in Pixels::CHOICES {
+                            ui.selectable_value(&mut self.format, Some(pixels), name(Some(pixels)));
+                        }
+                    });
+                let convert = idle && current && self.format.is_some() && self.mip == 0;
+                if ui
+                    .add_enabled(convert, egui::Button::new("Convert"))
+                    .on_hover_text("Saves this texture in the chosen format")
+                    .clicked()
+                    && let (Some((_, image)), Some(format)) = (self.picture.clone(), self.format)
+                {
+                    let (textures, index) = (textures.clone(), self.texture);
+                    self.start(&ctx, move || {
+                        let new = textures.rebuild(index, format, &image).map_err(text)?;
+                        Ok(Done::File(new))
+                    });
+                }
+                ui.checkbox(&mut self.new_size, "Use the size of the picture")
+                    .on_hover_text("Otherwise the picture is scaled to the size of the texture");
+            }
+            if textures.is_archive() && !self.read_only && idle {
+                self.archive_buttons(ui, textures);
             }
             self.messages(ui);
         });
@@ -531,6 +873,37 @@ impl MediaView {
             self.message = message;
         }
         self.picture(ui);
+    }
+
+    /// In einem Bildarchiv können Bilder dazukommen oder verschwinden.
+    fn archive_buttons(&mut self, ui: &mut Ui, textures: &Arc<Textures>) {
+        ui.separator();
+        let (ctx, index) = (ui.ctx().clone(), self.texture);
+        let label = ui.label("New name");
+        let name = egui::TextEdit::singleline(&mut self.copy_name).desired_width(150.0);
+        ui.add(name).labelled_by(label.id);
+        let name = self.copy_name.trim().to_owned();
+        let taken = name.is_empty() || textures.list.iter().any(|t| t.name == name);
+        let hint = "Adds a copy of this picture under the new name, replace it afterwards";
+        let copy = ui.add_enabled(!taken, egui::Button::new("Add copy"));
+        if copy.on_hover_text(hint).clicked() {
+            self.texture = textures.list.len();
+            self.copy_name.clear();
+            let textures = textures.clone();
+            self.start(&ctx, move || {
+                Ok(Done::File(textures.copy(index, &name).map_err(text)?))
+            });
+            return;
+        }
+        let several = textures.list.len() > 1;
+        let remove = ui.add_enabled(several, egui::Button::new("Remove"));
+        let hint = "Menus that still use this picture will not work anymore";
+        if remove.on_hover_text(hint).clicked() {
+            let textures = textures.clone();
+            self.start(&ctx, move || {
+                Ok(Done::File(textures.remove(index).map_err(text)?))
+            });
+        }
     }
 
     fn picture(&mut self, ui: &mut Ui) {

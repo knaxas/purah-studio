@@ -1,4 +1,5 @@
 pub mod crash;
+pub mod expression;
 pub mod ftp;
 pub mod gdb;
 pub mod log;

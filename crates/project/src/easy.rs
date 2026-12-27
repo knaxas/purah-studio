@@ -6,8 +6,9 @@ use crate::write_atomic;
 
 pub const HEADER: &str = "code/source/program/easy.hpp";
 pub const MAIN: &str = "code/source/program/main.cpp";
+const WORLD: &str = "code/source/program/world.hpp";
 /// Nur dafür stimmen die Adressen
-pub const VERSION: &str = "1.0.0";
+pub const VERSIONS: [&str; 2] = ["1.0.0", "1.2.1"];
 
 const CALLS: &str = "// [calls]";
 const CALLS_END: &str = "// [end calls]";
@@ -30,6 +31,17 @@ pub struct Param {
     pub key: &'static str,
     pub label: &'static str,
     pub kind: Kind,
+    /// Nur wichtig, wenn dieses andere Feld einen der Werte hat
+    pub only: Option<(&'static str, &'static [&'static str])>,
+}
+
+impl Param {
+    const fn only(self, key: &'static str, values: &'static [&'static str]) -> Self {
+        Self {
+            only: Some((key, values)),
+            ..self
+        }
+    }
 }
 
 pub struct Recipe {
@@ -97,6 +109,7 @@ const fn number(
             step,
             default,
         },
+        only: None,
     }
 }
 
@@ -105,6 +118,55 @@ const fn buttons(key: &'static str, label: &'static str, default: &'static str) 
         key,
         label,
         kind: Kind::Buttons(default),
+        only: None,
+    }
+}
+
+const WEATHER: &[(&str, &str)] = &[
+    ("Clear", "0"),
+    ("Cloudy", "1"),
+    ("Rain", "2"),
+    ("Heavy rain", "3"),
+    ("Thunder", "6"),
+    ("Thunder and rain", "7"),
+];
+
+const WHEN: &[(&str, &str)] = &[
+    ("I press the buttons", "button"),
+    ("Always", "always"),
+    ("Link gets hurt", "hurt"),
+    ("Hearts are below", "hearts"),
+    ("Link is higher than", "high"),
+    ("Link is lower than", "low"),
+    ("Rupees are at least", "rich"),
+    ("Rupees are below", "poor"),
+    ("It is night", "night"),
+    ("It is day", "day"),
+];
+
+const THEN: &[(&str, &str)] = &[
+    ("Heal hearts", "heal"),
+    ("Lose hearts", "hurt"),
+    ("Fill the stamina", "stamina"),
+    ("Spawn something", "spawn"),
+    ("Push Link up", "push"),
+    ("Give rupees", "give"),
+    ("Take rupees", "take"),
+    ("Change the time", "time"),
+    ("Change the weather for 60 seconds", "weather"),
+    ("Show a text", "text"),
+];
+
+const fn choice(
+    key: &'static str,
+    label: &'static str,
+    all: &'static [(&'static str, &'static str)],
+) -> Param {
+    Param {
+        key,
+        label,
+        kind: Kind::Choice(all),
+        only: None,
     }
 }
 
@@ -113,7 +175,9 @@ const THING: Param = Param {
     key: "what",
     label: "What",
     kind: Kind::Choice(THINGS),
+    only: None,
 };
+const SKY: Param = choice("weather", "Weather", WEATHER);
 const COUNT: Param = number("count", "How many", [1.0, 10.0, 1.0, 1.0]);
 const DISTANCE: Param = number("distance", "Meters in front of Link", [0.0, 30.0, 0.5, 5.0]);
 
@@ -200,15 +264,8 @@ void OnFrame(totk::ActorBase* link) {
         about: "Running, climbing and gliding no longer use up stamina.",
         params: &[],
         code: "\
-float s_Best = 0;
-
 void OnFrame(totk::ActorBase* link) {
-    float* shown = Stamina(link, 0x5c);
-    float* real = Stamina(link, 0x74);
-    if (shown == nullptr || real == nullptr) return;
-    if (*real > s_Best) s_Best = *real; // the most we have seen is the full bar
-    *real = s_Best;
-    *shown = s_Best;
+    FillStamina(link);
 }",
     },
     Recipe {
@@ -320,6 +377,7 @@ void OnFrame(totk::ActorBase* link) {
                 key: "text",
                 label: "Text",
                 kind: Kind::Text("Hello Hyrule!"),
+                only: None,
             },
             number("x", "From the left", [0.0, 1270.0, 5.0, 500.0]),
             number("y", "From the top", [0.0, 710.0, 5.0, 40.0]),
@@ -354,15 +412,298 @@ void OnDraw(draw::Canvas& c) {
     c.Text(X, Y, 1.0f, totk::Color4f{1, 0.5f, 0.5f, 1}, \"%.2f / %.0f\", now, full);
 }",
     },
+    Recipe {
+        id: "never_hurt",
+        group: "Hearts and stamina",
+        name: "Never lose hearts",
+        about: "Every hit is healed again right away. A single hit that takes all hearts at once still counts.",
+        params: &[],
+        code: "\
+s32 s_Last = 0;
+
+void OnFrame(totk::ActorBase* link) {
+    s32* life = Life(link);
+    if (life == nullptr) return;
+    if (*life > 0 && *life < s_Last) *life = s_Last;
+    s_Last = *life;
+}",
+    },
+    Recipe {
+        id: "harder_hits",
+        group: "Hearts and stamina",
+        name: "Hits hurt more",
+        about: "Whenever Link loses hearts, he loses this many times as much.",
+        params: &[number("times", "Times as much", [1.5, 20.0, 0.5, 2.0])],
+        code: "\
+s32 s_Last = 0;
+
+void OnFrame(totk::ActorBase* link) {
+    s32* life = Life(link); // counted in quarter hearts
+    if (life == nullptr) return;
+    if (*life > 0 && *life < s_Last) {
+        const s32 left = s_Last - static_cast<s32>((s_Last - *life) * Times);
+        *life = left < 1 ? 1 : left;
+    }
+    s_Last = *life;
+}",
+    },
+    Recipe {
+        id: "push_up",
+        group: "Moving around",
+        name: "Extra jump",
+        about: "Gives Link a push upwards, also in the middle of the air.",
+        params: &[
+            number("speed", "How strong", [2.0, 60.0, 1.0, 15.0]),
+            buttons("button", "Buttons", "ZL + D-pad up"),
+        ],
+        code: "\
+volatile bool s_Go = false;
+
+void OnButtons(u64 held, u64 pressed) {
+    if (Pressed(held, pressed, ButtonHold, ButtonPress)) s_Go = true;
+}
+
+void OnFrame(totk::ActorBase* link) {
+    if (s_Go) world::Push(link, totk::Vec3f{0, Speed, 0});
+    s_Go = false;
+}",
+    },
+    Recipe {
+        id: "set_time",
+        group: "Time and weather",
+        name: "Change the time with a button",
+        about: "Jumps to this hour of the day. 13.5 is half past one.",
+        params: &[
+            number("hour", "Hour", [0.0, 23.5, 0.5, 6.0]),
+            buttons("button", "Buttons", "L3 + D-pad up"),
+        ],
+        code: "\
+volatile bool s_Go = false;
+
+void OnButtons(u64 held, u64 pressed) {
+    if (Pressed(held, pressed, ButtonHold, ButtonPress)) s_Go = true;
+}
+
+void OnFrame(totk::ActorBase*) {
+    if (s_Go) world::SetHour(Hour);
+    s_Go = false;
+}",
+    },
+    Recipe {
+        id: "keep_time",
+        group: "Time and weather",
+        name: "Always the same time",
+        about: "The clock jumps back once it is an hour later than this.",
+        params: &[number("hour", "Hour", [0.0, 23.0, 0.5, 21.0])],
+        code: "\
+void OnFrame(totk::ActorBase*) {
+    const float now = world::Hour();
+    if (now < 0) return;
+    const float late = now < Hour ? now + 24 - Hour : now - Hour;
+    if (late >= 1) world::SetHour(Hour);
+}",
+    },
+    Recipe {
+        id: "keep_weather",
+        group: "Time and weather",
+        name: "Always the same weather",
+        about: "The whole world gets this weather.",
+        params: &[SKY],
+        code: "\
+void OnFrame(totk::ActorBase*) {
+    world::SetWeather(Weather);
+}",
+    },
+    Recipe {
+        id: "rupees",
+        group: "Enemies and items",
+        name: "Rupees with a button",
+        about: "They really are in the save file afterwards.",
+        params: &[
+            number("count", "How many", [1.0, 10000.0, 1.0, 100.0]),
+            buttons("button", "Buttons", "L3 + D-pad right"),
+        ],
+        code: "\
+volatile bool s_Go = false;
+
+void OnButtons(u64 held, u64 pressed) {
+    if (Pressed(held, pressed, ButtonHold, ButtonPress)) s_Go = true;
+}
+
+void OnFrame(totk::ActorBase*) {
+    if (s_Go) world::AddRupees(static_cast<s32>(Count));
+    s_Go = false;
+}",
+    },
+    Recipe {
+        id: "show_clock",
+        group: "Screen",
+        name: "Show the time",
+        about: "The time in the game, for example 13:05. The buttons hide it, and the mod remembers that on the SD card.",
+        params: &[
+            number("x", "From the left", [0.0, 1270.0, 5.0, 40.0]),
+            number("y", "From the top", [0.0, 710.0, 5.0, 140.0]),
+            buttons("button", "Buttons", "L3 + D-pad left"),
+        ],
+        code: "\
+volatile bool s_Switch = false;
+volatile float s_Hour = -1;
+bool s_Loaded = false;
+bool s_On = true;
+
+void OnButtons(u64 held, u64 pressed) {
+    if (Pressed(held, pressed, ButtonHold, ButtonPress)) s_Switch = true;
+}
+
+void OnFrame(totk::ActorBase*) {
+    if (!s_Loaded) s_On = settings::Get(\"clock\", 1) != 0;
+    s_Loaded = true;
+    if (s_Switch) {
+        s_On = !s_On;
+        settings::Set(\"clock\", s_On ? 1 : 0);
+    }
+    s_Switch = false;
+    s_Hour = s_On ? world::Hour() : -1;
+}
+
+void OnDraw(draw::Canvas& c) {
+    const float hour = s_Hour;
+    if (hour < 0) return;
+    const int minutes = static_cast<int>(hour * 60);
+    c.Text(X, Y, 1.0f, totk::Color4f{1, 1, 1, 1}, \"%02d:%02d\", minutes / 60, minutes % 60);
+}",
+    },
+    Recipe {
+        id: "rule",
+        group: "Your own rules",
+        name: "When this happens, do that",
+        about: "Choose what has to happen and what the mod does then. It happens once, and again when the first part stops being true and comes back.",
+        params: &[
+            choice("when", "When", WHEN),
+            buttons("button", "Buttons", "L3 + D-pad down").only("when", &["I press the buttons"]),
+            number("limit", "This many", [0.25, 5000.0, 0.25, 3.0]).only(
+                "when",
+                &[
+                    "Hearts are below",
+                    "Link is higher than",
+                    "Link is lower than",
+                    "Rupees are at least",
+                    "Rupees are below",
+                ],
+            ),
+            choice("then", "Then", THEN),
+            number("amount", "How much", [0.25, 5000.0, 0.25, 1.0]).only(
+                "then",
+                &[
+                    "Heal hearts",
+                    "Lose hearts",
+                    "Push Link up",
+                    "Give rupees",
+                    "Take rupees",
+                ],
+            ),
+            choice("what", "What", THINGS).only("then", &["Spawn something"]),
+            number("hour", "Hour", [0.0, 23.5, 0.5, 6.0]).only("then", &["Change the time"]),
+            choice("weather", "Weather", WEATHER)
+                .only("then", &["Change the weather for 60 seconds"]),
+            Param {
+                key: "text",
+                label: "Text",
+                kind: Kind::Text("Watch out!"),
+                only: Some(("then", &["Show a text"])),
+            },
+            number(
+                "repeat",
+                "Again every … seconds (0 = only once)",
+                [0.0, 600.0, 1.0, 0.0],
+            ),
+        ],
+        code: "\
+constexpr bool Is(const char* a, const char* b) {
+    while (*a != 0 && *a == *b) a++, b++;
+    return *a == *b;
+}
+
+volatile bool s_Go = false;
+volatile int s_Show = 0;
+int s_Sky = 0;
+bool s_Was = false;
+u64 s_Timer = 0;
+s32 s_Last = 0;
+Spawner s_Spawner;
+
+void OnButtons(u64 held, u64 pressed) {
+    if (Is(When, \"button\") && Pressed(held, pressed, ButtonHold, ButtonPress)) s_Go = true;
+}
+
+bool Check(totk::ActorBase* link) {
+    const s32* life = Life(link); // counted in quarter hearts
+    const s32 now = life != nullptr ? *life : 0;
+    const bool hurt = now < s_Last;
+    s_Last = now;
+    const bool go = s_Go;
+    s_Go = false;
+    const float hour = world::Hour();
+    const bool night = hour >= 21 || hour < 5;
+    if (Is(When, \"button\")) return go;
+    if (Is(When, \"hurt\")) return hurt;
+    if (Is(When, \"hearts\")) return now > 0 && now < Limit * 4;
+    if (Is(When, \"high\")) return totk::ActorPos(link).y > Limit;
+    if (Is(When, \"low\")) return totk::ActorPos(link).y < Limit;
+    if (Is(When, \"rich\")) return world::Rupees() >= Limit;
+    if (Is(When, \"poor\")) return world::Rupees() >= 0 && world::Rupees() < Limit;
+    if (Is(When, \"night\")) return hour >= 0 && night;
+    if (Is(When, \"day\")) return hour >= 0 && !night;
+    return true;
+}
+
+void Act(totk::ActorBase* link) {
+    s32* life = Life(link);
+    const s32 full = FullLife(link);
+    const s32 quarters = static_cast<s32>(Amount * 4);
+    if (Is(Then, \"heal\") && life != nullptr && *life > 0 && *life < full)
+        *life = *life + quarters > full ? full : *life + quarters;
+    if (Is(Then, \"hurt\") && life != nullptr && *life > 1)
+        *life = *life - quarters < 1 ? 1 : *life - quarters;
+    if (Is(Then, \"stamina\")) FillStamina(link);
+    if (Is(Then, \"spawn\")) s_Spawner.Start(1);
+    if (Is(Then, \"push\")) world::Push(link, totk::Vec3f{0, Amount, 0});
+    if (Is(Then, \"give\")) world::AddRupees(static_cast<s32>(Amount));
+    if (Is(Then, \"take\")) world::AddRupees(-static_cast<s32>(Amount));
+    if (Is(Then, \"time\")) world::SetHour(Hour);
+    if (Is(Then, \"weather\")) s_Sky = 60 * 30;
+    if (Is(Then, \"text\")) s_Show = 4 * 30;
+}
+
+void OnFrame(totk::ActorBase* link) {
+    s_Spawner.OnFrame(link, What, 4);
+    if (s_Show > 0) s_Show = s_Show - 1;
+    if (s_Sky > 0) {
+        if (--s_Sky > 0) world::SetWeather(Weather);
+        else world::ResetWeather();
+    }
+    const bool now = Check(link);
+    const bool begins = now && !s_Was;
+    s_Was = now;
+    if (!now || begins) s_Timer = 0;
+    if (begins || (now && Repeat > 0 && Every(s_Timer, Repeat))) Act(link);
+}
+
+void OnDraw(draw::Canvas& c) {
+    if (s_Show > 0) c.Text(500, 600, 1.4f, totk::Color4f{1, 1, 1, 1}, \"%s\", Text);
+}",
+    },
 ];
 
 const START: &str = r#"#pragma once
-// Written by the Easy Mode of Purah Studio, for game version 1.0.0.
+// Written by the Easy Mode of Purah Studio, for game version 1.0.0 and 1.2.1.
 // You can change the code here. The Easy Mode then leaves that function alone.
 #include "totk.hpp"
 #include "game.hpp"
 #include "input.hpp"
 #include "draw.hpp"
+#include "world.hpp"
+#include "settings.hpp"
 
 namespace easy {
 
@@ -395,15 +736,9 @@ namespace easy {
         return p != nullptr ? *p : 0;
     }
 
-    // ActorBase has a list of components at 0x220
-    inline uintptr_t Component(totk::ActorBase* actor, int index) {
-        const uintptr_t list = Follow(reinterpret_cast<uintptr_t>(actor) + 0x220);
-        return list != 0 ? Follow(list + index * 8) : 0;
-    }
-
     // hearts live in component 0x5f, counted in quarter hearts
     inline s32* LifeValue(totk::ActorBase* actor, uintptr_t field) {
-        const uintptr_t life = Component(actor, 0x5f);
+        const uintptr_t life = world::Component(actor, 0x5f);
         const uintptr_t value = life != 0 ? Follow(life + field) : 0;
         return value != 0 ? At<s32>(value + 8) : nullptr;
     }
@@ -419,13 +754,25 @@ namespace easy {
 
     // the stamina values sit inside Link's player component 0x75
     inline float* Stamina(totk::ActorBase* link, uintptr_t field) {
-        const uintptr_t player = Component(link, 0x75);
-        return player != 0 ? At<float>(player + 0x1358 + field) : nullptr;
+        constexpr totk::ByVersion Start{0x1358, 0x1388};
+        const uintptr_t player = world::Component(link, 0x75);
+        return player != 0 ? At<float>(player + Start + field) : nullptr;
+    }
+
+    // the most we have seen is the full bar
+    inline void FillStamina(totk::ActorBase* link) {
+        static float s_Best = 0;
+        float* shown = Stamina(link, 0x5c);
+        float* real = Stamina(link, 0x74);
+        if (shown == nullptr || real == nullptr) return;
+        if (*real > s_Best) s_Best = *real;
+        *real = s_Best;
+        *shown = s_Best;
     }
 
     // pause menu and inventory: the pause manager keeps a list of who wants a pause
     inline bool IsPaused() {
-        const uintptr_t manager = Follow(totk::Resolve<uintptr_t>(0x04664058));
+        const uintptr_t manager = Follow(totk::Resolve<uintptr_t>(totk::sym::PauseMgr_sInstance));
         const u32* count = manager != 0 ? At<u32>(manager) : nullptr;
         if (count == nullptr || *count > 512) return false;
         const uintptr_t list = Follow(manager + 8);
@@ -508,9 +855,13 @@ impl Recipe {
                 }
                 (Kind::Choice(all), Value::Text(t)) => {
                     let (label, code) = all.iter().find(|c| c.0 == t).unwrap_or(&all[0]);
-                    vec![format!(
-                        "constexpr const char* {name} = \"{code}\"; // {label}"
-                    )]
+                    if code.parse::<u32>().is_ok() {
+                        vec![format!("constexpr u32 {name} = {code}; // {label}")]
+                    } else {
+                        vec![format!(
+                            "constexpr const char* {name} = \"{code}\"; // {label}"
+                        )]
+                    }
                 }
                 (_, Value::Text(t)) => {
                     let text = t.replace('\\', "\\\\").replace('"', "\\\"");
@@ -814,6 +1165,14 @@ pub fn first_line(root: &Path) -> usize {
     line.unwrap_or(0)
 }
 
+/// Mods von früher haben eine Vorlage, zu der die Funktionen von heute nicht passen.
+fn up_to_date(root: &Path, header: &str) -> Result<(), String> {
+    if root.join(WORLD).is_file() && header.contains("FillStamina(") {
+        return Ok(());
+    }
+    Err("This mod was made with an older template that lacks parts these functions need. Create a new mod and add them there, your old functions keep working.".into())
+}
+
 fn store(root: &Path, number: Option<u32>, new: Option<(&Recipe, &[Value])>) -> Result<(), String> {
     let (header, main) = (root.join(HEADER), root.join(MAIN));
     let error = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
@@ -823,6 +1182,9 @@ fn store(root: &Path, number: Option<u32>, new: Option<(&Recipe, &[Value])>) -> 
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => START.to_owned(),
         Err(e) => return Err(error(&header, e)),
     };
+    if new.is_some() {
+        up_to_date(root, &old)?;
+    }
     // erst alles ausrechnen, damit bei nem fehler keine datei halb fertig ist
     let new_header = change(&old, number, new)?;
     let new_main = connect(&old_main)?;
@@ -860,6 +1222,10 @@ mod tests {
         let root = dir.path();
         fs::create_dir_all(root.join("code/source/program")).unwrap();
         fs::write(root.join(MAIN), MAIN_CPP).unwrap();
+        let first = &RECIPES[0];
+        let old = add(root, first, &first.defaults());
+        assert!(old.unwrap_err().contains("older template"));
+        fs::write(root.join(WORLD), "").unwrap();
         for recipe in RECIPES {
             add(root, recipe, &recipe.defaults()).unwrap();
         }
@@ -924,6 +1290,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join("code/source/program")).unwrap();
         fs::write(dir.path().join(MAIN), "int main() {}\n").unwrap();
+        fs::write(dir.path().join(WORLD), "").unwrap();
         let recipe = &RECIPES[0];
         assert!(add(dir.path(), recipe, &recipe.defaults()).is_err());
         assert!(!dir.path().join(HEADER).exists());

@@ -14,10 +14,15 @@ use formats::{
     aamp::Aamp,
     byml::Byml,
     edit::Codec,
+    graph::{self, Edit, Graph},
+    havok,
     msbt::Msbt,
     restbl::Restbl,
     sarc::Sarc,
+    tags::Tags,
+    terrain::{Heights, Paint, Water},
     tree::{TreeFile, TreeKind},
+    xlink::XLink,
     zs,
 };
 
@@ -58,6 +63,14 @@ fn check(name: &str, data: &[u8], table: &Table) {
             TreeKind::Asb => ("ASB", tree(data)),
             TreeKind::Baev => ("BAEV", tree(data)),
             TreeKind::Bfres => ("BFRES", tree(data)),
+            TreeKind::Phive => ("Phive", tree(data)),
+            TreeKind::Flyt => ("BFLYT", tree(data)),
+            TreeKind::Flan => ("BFLAN", tree(data)),
+            TreeKind::Cai => ("Bauplan", tree(data)),
+            TreeKind::Star => ("Namensliste", tree(data)),
+            TreeKind::Save => ("Spielstand", tree(data)),
+            // ein original hat eine andere reihenfolge, der inhalt zählt
+            TreeKind::Fcpx => ("BFCPX", same_text(data)),
         }
     } else {
         return;
@@ -102,6 +115,12 @@ fn byml(data: &[u8]) -> Result<bool, String> {
     if Byml::parse(&out).map_err(|e| e.to_string())? != a {
         return Err("Inhalt anders".into());
     }
+    if Tags::is_tags(&a) {
+        let again = Tags::read(&a).map_err(|e| e.to_string())?.write(&a);
+        if again != a {
+            return Err("Tag-Tabelle anders".into());
+        }
+    }
     if data.len() < 4_000_000 {
         let text = a.to_text();
         let b = a.with_text(&text).map_err(|e| format!("Text: {e}"))?;
@@ -113,9 +132,24 @@ fn byml(data: &[u8]) -> Result<bool, String> {
 }
 
 fn msbt(data: &[u8]) -> Result<bool, String> {
-    let out = Msbt::parse(data)
-        .and_then(|m| m.write())
+    let mut file = Msbt::parse(data).map_err(|e| e.to_string())?;
+    let out = file.write().map_err(|e| e.to_string())?;
+    let changed = file
+        .add(
+            "Purah_Test",
+            "Hallo {{color 1}} {{anim Think}} {{ruby 1 ab}}",
+            None,
+        )
+        .and_then(|()| Msbt::parse(&file.write()?))
         .map_err(|e| e.to_string())?;
+    if changed.messages != file.messages {
+        return Err("neuer Eintrag geht verloren".into());
+    }
+    file.remove(file.messages.len() - 1)
+        .map_err(|e| e.to_string())?;
+    if file.write().map_err(|e| e.to_string())? != data {
+        return Err("nach dem Entfernen nicht wie vorher".into());
+    }
     if out == data {
         Ok(true)
     } else {
@@ -135,6 +169,12 @@ fn aamp(data: &[u8]) -> Result<bool, String> {
     Ok(out == data)
 }
 
+fn same_text(data: &[u8]) -> Result<bool, String> {
+    let (codec, text) = Codec::open(data).unwrap().map_err(|e| e.to_string())?;
+    codec.check(&text).map_err(|e| e.to_string())?;
+    Ok(codec.encode(&text).map_err(|e| e.to_string())? == data)
+}
+
 /// Unverändert muss es bytegleich sein. Danach einen Text und eine Zahl ändern:
 /// alles andere im Text darf sich nicht rühren.
 fn tree(data: &[u8]) -> Result<bool, String> {
@@ -144,6 +184,9 @@ fn tree(data: &[u8]) -> Result<bool, String> {
     }
     if codec.name() == "BFRES" {
         return Ok(true);
+    }
+    if let Some(Ok(graph)) = graph::read(data) {
+        nodes(data, &graph)?;
     }
     let mut tried = 0;
     for (from, to) in [
@@ -176,6 +219,46 @@ fn tree(data: &[u8]) -> Result<bool, String> {
     }
     CHANGES.fetch_add(tried, Ordering::Relaxed);
     Ok(true)
+}
+
+/// Knoten kopieren und wieder löschen, dazwischen muss alles lesbar bleiben.
+fn nodes(data: &[u8], graph: &Graph) -> Result<(), String> {
+    let count = graph.nodes.len();
+    for node in (0..count).step_by(count.div_ceil(3).max(1)) {
+        let copy = graph::apply(data, &Edit::Copy(node)).map_err(|e| format!("Kopie: {e}"))?;
+        Codec::open(&copy.data)
+            .unwrap()
+            .map_err(|e| e.to_string())?;
+        // manche dateien erlauben das löschen nicht
+        if let Ok(back) = graph::apply(&copy.data, &Edit::Delete(copy.node.unwrap())) {
+            let back = graph::read(&back.data)
+                .unwrap()
+                .map_err(|e| e.to_string())?;
+            if back != *graph {
+                return Err(format!("Knoten {node} hinterlässt Spuren"));
+            }
+        }
+        if let Ok(less) = graph::apply(data, &Edit::Delete(node)) {
+            Codec::open(&less.data)
+                .unwrap()
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    let link = graph.links.iter().find(|l| l.data.is_some());
+    if let Some((link, (output, input))) = link.and_then(|l| Some((l, l.data?))) {
+        let cut = graph::apply(data, &Edit::Remove(link.place)).map_err(|e| e.to_string())?;
+        let ends = ((link.from, output), (link.to.unwrap(), input));
+        // ein paar originale verbinden ausgänge, die es gar nicht gibt
+        if let Ok(again) = graph::apply(&cut.data, &Edit::Connect(ends.0, ends.1)) {
+            let again = graph::read(&again.data)
+                .unwrap()
+                .map_err(|e| e.to_string())?;
+            if again.links.len() != graph.links.len() {
+                return Err("Verbindung kommt nicht zurück".into());
+            }
+        }
+    }
+    Ok(())
 }
 
 static CHANGES: AtomicUsize = AtomicUsize::new(0);
@@ -216,7 +299,15 @@ fn round_trip(version: &str) {
         ".bfevfl.zs",
         ".asb.zs",
         ".baev.zs",
+        ".bphsh.zs",
+        ".bphnm.zs",
+        ".bphsc.zs",
         ".bfres.zs",
+        ".blarc.zs",
+        ".bfarc.zs",
+        ".cai.zs",
+        ".cai",
+        ".bstar.zs",
     ];
     files.retain(|f| wanted.iter().any(|w| f.to_string_lossy().ends_with(w)));
     let rare = |f: &Path| {
@@ -226,7 +317,11 @@ fn round_trip(version: &str) {
     let files: Vec<_> = files
         .iter()
         .enumerate()
-        .filter(|(i, f)| i % every == 0 || rare(f))
+        .filter(|(i, f)| {
+            // physik ist riesig und braucht ewig
+            let physics = f.to_string_lossy().contains(".bph");
+            i % (every * if physics { 6 } else { 1 }) == 0 || rare(f)
+        })
         .map(|(_, f)| f)
         .collect();
     let table = Table::default();
@@ -285,6 +380,76 @@ fn round_trip_121() {
     round_trip("1.2.1");
 }
 
+/// Effekt- und Tonverknüpfungen: unverändert gleich, und jeder zehnte Nutzer übersteht den Text.
+#[test]
+fn links_survive_as_text() {
+    let Some(root) = std::env::var_os("PURAH_TEST_DUMPS") else {
+        eprintln!("übersprungen: PURAH_TEST_DUMPS ist nicht gesetzt");
+        return;
+    };
+    let romfs = Path::new(&root).join("Dump_1.2.1/romfs");
+    let dictionaries = zs::Dictionaries::from_romfs(&romfs).unwrap();
+    for name in [
+        "ELink2/elink2.Product.110.belnk.zs",
+        "SLink2/slink2.Product.110.bslnk.zs",
+    ] {
+        let data = dictionaries.decompress(&fs::read(romfs.join(name)).unwrap());
+        let data = data.unwrap();
+        let link = XLink::open(&data).unwrap();
+        assert!(link.to_bytes().unwrap() == data, "{name}");
+        let mut all = link.clone();
+        let users: Vec<usize> = (0..link.users().len()).step_by(10).collect();
+        for i in &users {
+            all.set_text(*i, &link.to_text(*i).unwrap()).unwrap();
+        }
+        let again = XLink::open(&all.to_bytes().unwrap()).unwrap();
+        for i in users {
+            assert_eq!(
+                again.to_text(i).unwrap(),
+                link.to_text(i).unwrap(),
+                "{name} {i}"
+            );
+        }
+    }
+}
+
+#[test]
+fn ground_tiles_are_written_exactly() {
+    let Some(root) = std::env::var_os("PURAH_TEST_DUMPS") else {
+        eprintln!("übersprungen: PURAH_TEST_DUMPS ist nicht gesetzt");
+        return;
+    };
+    let romfs = Path::new(&root).join("Dump_1.2.1/romfs");
+    let dictionaries = zs::Dictionaries::from_romfs(&romfs).unwrap();
+    let mut files = Vec::new();
+    walk(&romfs.join("TerrainArc"), &mut files);
+    files.sort();
+    let mut counts = [0; 3];
+    for path in files.iter().step_by(41) {
+        let data = fs::read(path).unwrap();
+        if !zs::is_compressed(&data) {
+            continue;
+        }
+        let Ok(archive) = Sarc::parse(&dictionaries.decompress(&data).unwrap()) else {
+            continue;
+        };
+        for file in archive.files {
+            let (kind, new) = if file.name.ends_with(".hght") {
+                (0, Heights::read(&file.data).unwrap().write())
+            } else if file.name.ends_with(".mate") {
+                (1, Paint::read(&file.data).unwrap().write())
+            } else if file.name.ends_with(".water.extm") {
+                (2, Water::read(&file.data).unwrap().write())
+            } else {
+                continue;
+            };
+            assert!(new == file.data, "{}", file.name);
+            counts[kind] += 1;
+        }
+    }
+    assert!(counts.iter().all(|c| *c > 5), "{counts:?}");
+}
+
 /// Kaputte Dateien müssen eine Meldung geben, nie abstürzen.
 #[test]
 fn damaged_files_never_panic() {
@@ -303,12 +468,16 @@ fn damaged_files_never_panic() {
         ".bfevfl.zs",
         ".asb.zs",
         ".baev.zs",
+        ".bphsh.zs",
+        ".bphnm.zs",
         ".anim.bfres.zs",
         ".byml.zs",
         ".bgyml",
         ".pack.zs",
         ".sarc.zs",
         ".rsizetable.zs",
+        ".bfarc.zs",
+        ".blarc.zs",
     ];
     for ending in wanted {
         let list = samples.entry(ending).or_default();
@@ -370,6 +539,9 @@ fn damaged_files_never_panic() {
                         let start = Instant::now();
                         if let Some(Ok((codec, text))) = Codec::open(&broken) {
                             let _ = codec.encode(&text);
+                        }
+                        if let Ok(mesh) = havok::collision(&broken) {
+                            let _ = havok::with_collision(&broken, &mesh);
                         }
                         let _ = Sarc::parse(&broken).map(|s| s.write());
                         tried.fetch_add(1, Ordering::Relaxed);

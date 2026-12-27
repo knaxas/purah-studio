@@ -71,7 +71,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-pub struct Writer {
+pub(crate) struct Writer {
     pub data: Vec<u8>,
     pub big: bool,
 }

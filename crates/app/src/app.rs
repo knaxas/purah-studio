@@ -82,6 +82,11 @@ impl App {
         self.page = Page::Work;
     }
 
+    pub fn open_map(&mut self, ctx: &Context, path: &str) {
+        self.bench.show_map(ctx, path);
+        self.page = Page::Work;
+    }
+
     /// Dauer von Index und Suche plus Trefferzahl, für die Tests
     pub fn measure_search(&mut self, ctx: &Context, query: &str) -> (Duration, Duration, usize) {
         let start = Instant::now();
@@ -276,12 +281,23 @@ impl App {
                     if ui.button("Find references   Shift+F12").clicked() {
                         self.bench.find_references();
                     }
+                    if ui.button("Rename   F2").clicked() {
+                        self.bench.rename_symbol();
+                    }
+                    if ui.button("Fix the problem here   Ctrl+.").clicked() {
+                        self.bench.find_fixes();
+                    }
+                    if ui.button("Format   Alt+Shift+F").clicked() {
+                        self.bench.format_code();
+                    }
                 });
             });
             ui.menu_button("View", |ui| {
                 let tabs = [
                     ("Mod folder   Ctrl+Shift+E", Tab::Project),
                     ("Easy mode", Tab::Easy),
+                    ("Workshop", Tab::Workshop),
+                    ("Map", Tab::Map),
                     ("Game files", Tab::Game),
                     ("Search   Ctrl+Shift+F", Tab::Search),
                     ("Output", Tab::Output),
@@ -360,11 +376,16 @@ impl App {
             if let Some(document) = self.bench.document() {
                 ui.label(document.status());
                 ui.separator();
-                ui.label(if document.is_modified() {
-                    "Not saved"
+                let status = &self.bench.status;
+                if document.is_modified() {
+                    ui.label("Not saved");
+                    if !status.is_empty() && !status.ends_with(" saved") {
+                        ui.separator();
+                        ui.label(status);
+                    }
                 } else {
-                    &self.bench.status
-                });
+                    ui.label(status);
+                }
             }
         });
     }
@@ -413,9 +434,24 @@ impl App {
                     Err(e) => self.shared.notices.push(e),
                 }
             }
-            if ui.button("Export as ZIP …").clicked() {
-                self.export_zip();
+            for (name, cheats) in [("Patches …", false), ("Cheats …", true)] {
+                let hint = "Small changes to the game's code, no compiler needed";
+                if ui.button(name).on_hover_text(hint).clicked() {
+                    self.page = Page::Work;
+                    self.bench.open_patches(&ctx, &mut self.shared, cheats);
+                }
             }
+            ui.menu_button("Export as ZIP", |ui| {
+                for (name, format) in [
+                    ("For the console …", build::Format::Atmosphere),
+                    ("For emulators …", build::Format::Emulator),
+                    ("For TKMM …", build::Format::Tkmm),
+                ] {
+                    if ui.button(name).clicked() {
+                        self.export_zip(format);
+                    }
+                }
+            });
         });
         ui.separator();
         ui.label("F5 copies to");
@@ -451,13 +487,13 @@ impl App {
         }
     }
 
-    fn export_zip(&mut self) {
+    fn export_zip(&mut self, format: build::Format) {
         let Some(project) = &self.bench.project else {
             return;
         };
         let name = format!("{}.zip", project.name);
         if let Some(path) = rfd::FileDialog::new().set_file_name(name).save_file() {
-            match build::export_zip(project, &path) {
+            match build::export_zip(project, format, &path) {
                 Ok(()) => self.bench.status = format!("{} written", path.display()),
                 Err(e) => self.shared.notices.push(e.to_string()),
             }
@@ -567,6 +603,9 @@ impl App {
                 ui.label("These files have unsaved changes:");
                 for document in self.bench.documents.values().filter(|d| d.is_modified()) {
                     ui.label(document.source.name());
+                }
+                if self.bench.map.is_modified() {
+                    ui.label("Map");
                 }
             }
             ui.horizontal(|ui| {

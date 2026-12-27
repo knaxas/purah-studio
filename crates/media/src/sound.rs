@@ -69,18 +69,32 @@ impl Sound {
         Ok(u32_at(&self.data, INFO + channel * INFO_SIZE + 0x34)? as usize)
     }
 
+    fn decode_with_start(&self) -> Result<Audio> {
+        let channels = (0..self.channels).map(|c| {
+            let at = self.start(c)?;
+            let raw = slice(&self.data, at, opus::size(&self.data, at)?)?;
+            let mut samples = opus::decode_all(raw, self.present)?;
+            samples.resize(self.present, 0);
+            Ok(samples)
+        });
+        Ok(Audio {
+            rate: self.rate,
+            channels: channels.collect::<Result<_>>()?,
+        })
+    }
+
     pub fn decode(&self) -> Result<Audio> {
         if self.present == 0 {
             return fail("The sound is not in this file but in the folder Sound/Resource/Stream");
         }
-        if self.codec == Codec::Opus && self.is_prefetch {
-            return fail(
-                "Only the beginning of this sound is here, the full one is in the folder Sound/Resource/Stream",
-            );
-        }
+        // der anfang liegt auch bei Opus als normaler ton da
+        let codec = match self.codec {
+            Codec::Opus if self.is_prefetch => Codec::Pcm16,
+            codec => codec,
+        };
         let decode = |c: usize| -> Result<Vec<i16>> {
             let at = self.start(c)?;
-            match self.codec {
+            match codec {
                 Codec::Pcm16 => {
                     let raw = slice(&self.data, at, self.present.saturating_mul(2))?;
                     Ok(raw
@@ -131,7 +145,7 @@ impl Sound {
         }
         if self.codec == Codec::Opus && self.is_prefetch {
             return fail(
-                "The beginning of this sound uses its own format here, which the editor cannot write",
+                "Replace the full sound in the folder Sound/Resource/Stream, then update its beginning here",
             );
         }
         Ok(())
@@ -214,6 +228,67 @@ impl Sound {
             whole = (whole + raw.len()).next_multiple_of(64);
         }
         set_u32(&mut data, 8, hash.finalize());
+        Ok(data)
+    }
+
+    /// Macht aus dem ganzen Klang den Anfang, der in den Tonsammlungen liegt.
+    pub fn beginning(&self, samples: usize) -> Result<Vec<u8>> {
+        if self.is_prefetch || self.present != self.samples {
+            return fail("The full sound is needed for this");
+        }
+        let present = samples.min(self.samples);
+        let mut data = slice(&self.data, 0, INFO + self.channels * INFO_SIZE)?.to_vec();
+        let audio = match self.codec {
+            // hier bleibt der vorlauf vom kodierer drin, ist im original auch so
+            Codec::Opus => Some(self.decode_with_start()?),
+            _ => None,
+        };
+        set_u16(&mut data, 0xc, 1);
+        for c in 0..self.channels {
+            let from = self.start(c)?;
+            let raw = match &audio {
+                Some(audio) => {
+                    let samples = audio.channels[c].iter().take(present);
+                    samples.flat_map(|v| v.to_le_bytes()).collect()
+                }
+                None => {
+                    let size = match self.codec {
+                        Codec::Adpcm => adpcm::size(present),
+                        _ => present * 2,
+                    };
+                    let mut raw: Vec<u8> = self.data[from..].iter().take(size).copied().collect();
+                    raw.resize(size, 0);
+                    raw
+                }
+            };
+            let at = data.len().next_multiple_of(64);
+            data.resize(at, 0);
+            data.extend(raw);
+            let info = INFO + c * INFO_SIZE;
+            set_u32(&mut data, info + 0xc, present as u32);
+            set_u32(&mut data, info + 0x30, from as u32);
+            set_u32(&mut data, info + 0x34, at as u32);
+        }
+        Ok(data)
+    }
+
+    /// Schleife von `start` bis `end`, `None` spielt den Klang nur einmal.
+    pub fn with_loop(&self, area: Option<(u32, u32)>) -> Result<Vec<u8>> {
+        if let Some((start, end)) = area
+            && (start >= end || end as usize > self.samples)
+        {
+            return fail(format!(
+                "The loop must start before its end, the end is at most {}",
+                self.samples
+            ));
+        }
+        let (start, end) = area.unwrap_or((0, NO_LOOP));
+        let mut data = self.data.clone();
+        for c in 0..self.channels {
+            let info = INFO + c * INFO_SIZE;
+            set_u32(&mut data, info + 0x3c, end);
+            set_u32(&mut data, info + 0x40, start);
+        }
         Ok(data)
     }
 

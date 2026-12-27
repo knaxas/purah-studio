@@ -77,16 +77,21 @@ impl Shared {
         self.save();
     }
 
+    fn sample(&self) -> Option<PathBuf> {
+        self.settings.games.iter().find_map(|g| {
+            let path = g.romfs.parent()?.parent()?.join("sample");
+            path.join("build.ps1").is_file().then_some(path)
+        })
+    }
+
     /// Mod-Vorlage aus den Einstellungen, sonst ein `sample`-Ordner neben den Dumps
     pub fn template(&self) -> Option<PathBuf> {
         if let Some(path) = &self.settings.template {
             return Some(path.clone());
         }
-        let own = self.settings.games.iter().find_map(|g| {
-            let path = g.romfs.parent()?.parent()?.join("sample");
-            path.join("build.ps1").is_file().then_some(path)
-        });
-        own.or_else(|| {
+        // ein alter ordner würde mods machen, mit denen der easy mode nix anfangen kann
+        let new = |p: &PathBuf| p.join("code/source/program/world.hpp").is_file();
+        self.sample().filter(new).or_else(|| {
             let path = self.folders.data.join("template");
             path.join("build.ps1").is_file().then_some(path)
         })
@@ -95,9 +100,9 @@ impl Shared {
     /// Ordner mit Schrift und Shadern für OnDraw, wie eine romfs aufgebaut
     pub fn text_files(&self) -> Option<PathBuf> {
         let kept = self.folders.data.join("text");
-        let template = || self.template().map(|t| t.join("romfs"));
-        let has = |p: &PathBuf| project::has_text_files(p);
-        Some(kept).filter(has).or_else(|| template().filter(has))
+        let others = [self.template(), self.sample()].into_iter().flatten();
+        let mut all = std::iter::once(kept).chain(others.map(|t| t.join("romfs")));
+        all.find(|p| project::has_text_files(p))
     }
 
     /// Legt die Dateien in einen Mod, der sie noch nicht hat. `false`, wenn es keine gibt.

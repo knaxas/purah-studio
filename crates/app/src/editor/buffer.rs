@@ -323,17 +323,29 @@ impl Buffer {
 
     /// Ersetzt alle Stellen in einem einzigen Undo-Schritt.
     pub fn replace_ranges(&mut self, ranges: &[Range<usize>], text: &str) {
-        let (Some(first), Some(last)) = (ranges.first(), ranges.last()) else {
+        let edits = ranges.iter().map(|r| (r.clone(), text.to_owned()));
+        self.apply_edits(edits.collect());
+    }
+
+    /// Verschiedene Texte an verschiedenen Stellen, auch das ist nur ein Undo-Schritt.
+    pub fn apply_edits(&mut self, mut edits: Vec<(Range<usize>, String)>) {
+        edits.sort_by_key(|e| (e.0.start, e.0.end));
+        let (Some(first), Some(last)) = (edits.first(), edits.last()) else {
             return;
         };
+        let whole = first.0.start..last.0.end;
         let mut out = String::new();
-        let mut at = first.start;
-        for range in ranges {
+        let mut at = whole.start;
+        for (range, text) in &edits {
+            if range.start < at {
+                // überlappt sich, das kann nur müll sein
+                return;
+            }
             out.extend(self.rope.slice(at..range.start).chunks());
             out.push_str(text);
             at = range.end;
         }
-        self.replace(first.start..last.end, &out);
+        self.replace(whole, &out);
     }
 
     fn selected_lines(&self) -> Range<usize> {

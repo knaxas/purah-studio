@@ -1,11 +1,17 @@
+pub mod actor;
+pub mod check;
+pub mod combine;
 pub mod easy;
+pub mod info;
+pub mod map;
 mod mods;
 mod template;
+pub mod terrain;
 mod workspace;
 
 pub use mods::{Mod, ModKind, copy_template, create_mod};
 pub use template::{TEXT_FILES, copy_text_files, find_text_files, has_text_files, unpack_template};
-pub use workspace::{Entry, GamePath, Workspace, index};
+pub use workspace::{Entry, GamePath, Workspace, index, is_archive, size_key};
 
 use std::{
     collections::BTreeMap,

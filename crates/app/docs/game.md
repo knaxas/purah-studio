@@ -55,4 +55,4 @@ Every new mod comes with a few helpers, so you don't have to talk to the manager
 
 ## One thing before you start
 
-> warn: Code mods only fit one version of the game. Our template is for **1.0.0**. Everything in the green tab uses 1.0.0 numbers unless it says something else.
+> warn: Code mods only fit the versions they were made for. Our template knows **1.0.0** and **1.2.1** and notices by itself which one is running. Everything in the green tab uses 1.0.0 numbers unless it says something else.

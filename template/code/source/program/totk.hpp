@@ -1,44 +1,81 @@
 #pragma once
-// Where things are inside the game. Only fits TotK 1.0.0 (build id 082CE09B06E33A12),
-// on any other version these numbers are wrong and the game crashes.
-// They come from aquacluck/totk-lotuskit (GPL-2.0, syms/exking, TOTK_100) and our own Ghidra project,
+// Where things are inside the game, for TotK 1.0.0 (build id 082CE09B06E33A12)
+// and 1.2.1 (9B4E43650501A4D4). The mod finds out by itself which one is running.
+// On any other version these numbers are wrong, so there the mod stays off (see exl_main).
+// They come from aquacluck/totk-lotuskit (GPL-2.0, syms/exking) and our own Ghidra project,
 // see docs/re-notes.md.
 #include "lib.hpp"
 #include <cstddef>
 
 namespace totk {
 
+    enum class GameVersion : u8 { Unknown, V100, V121 };
+
+    // every version has a different amount of code, that's enough to tell them apart
+    inline GameVersion FindVersion() {
+        const uintptr_t size = exl::util::GetMainModuleInfo().m_Text.m_Size;
+        if (size >= 0x2aa6a10 && size <= 0x2aa7000) return GameVersion::V100;
+        if (size >= 0x2b19a50 && size <= 0x2b1a000) return GameVersion::V121;
+        return GameVersion::Unknown;
+    }
+
+    inline constinit GameVersion s_Version = GameVersion::Unknown;
+
+    inline GameVersion Version() {
+        if (s_Version == GameVersion::Unknown) s_Version = FindVersion();
+        return s_Version;
+    }
+
+    // One number per version. Use it like a normal number, it picks the right one.
+    struct ByVersion {
+        uintptr_t v100, v121;
+        operator uintptr_t() const { return Version() == GameVersion::V121 ? v121 : v100; }
+    };
+    #define TOTK_TWO_VERSIONS
+
     namespace sym {
-        constexpr uintptr_t Framework_procDraw          = 0x00ae20dc; // engine::framework::Framework::procDraw_
-        constexpr uintptr_t Framework_procCalc          = 0x009dcda4; // engine::framework::Framework::procCalc_
-        constexpr uintptr_t ActorMgr_requestCreateAsync = 0x00a5fdf8; // engine::actor::ActorMgr::requestCreateActorAsync
-        constexpr uintptr_t ActorBase_forceSetMatrix    = 0x0069a18c; // engine::actor::ActorBase::forceSetMatrix
-        constexpr uintptr_t BaseProc_requestDelete      = 0x00674ddc; // engine::actor::BaseProc::requestDelete(reason) (AI-Node OneShotGenericDeleteThisActor)
-        constexpr uintptr_t ActorMgr_sInstance          = 0x046479e0; // data: engine::actor::ActorMgr*
-        constexpr uintptr_t SceneModule_sInstance       = 0x04663f08; // data: engine::scene::SceneModule*
+        constexpr ByVersion Framework_procDraw          {0x00ae20dc, 0x00b592a4}; // engine::framework::Framework::procDraw_
+        constexpr ByVersion Framework_procCalc          {0x009dcda4, 0x009d1d2c}; // engine::framework::Framework::procCalc_
+        constexpr ByVersion ActorMgr_requestCreateAsync {0x00a5fdf8, 0x00ab92cc}; // engine::actor::ActorMgr::requestCreateActorAsync
+        constexpr ByVersion ActorBase_forceSetMatrix    {0x0069a18c, 0x006ba86c}; // engine::actor::ActorBase::forceSetMatrix
+        constexpr ByVersion BaseProc_requestDelete      {0x00674ddc, 0x0083aa68}; // engine::actor::BaseProc::requestDelete(reason) (AI-Node OneShotGenericDeleteThisActor)
+        constexpr ByVersion ActorMgr_sInstance          {0x046479e0, 0x04722920}; // data: engine::actor::ActorMgr*
+        constexpr ByVersion SceneModule_sInstance       {0x04663f08, 0x04728538}; // data: engine::scene::SceneModule*
 
         // cutscenes, talking, shrine entrances
-        constexpr uintptr_t EventMgr_sInstance          = 0x0464a988; // data: engine::event::EventMgr*
-        constexpr uintptr_t EventMgr_isPlayingEvent     = 0x00f202a8; // bool (mgr, bool strict): mgr+0x58 != null
+        constexpr ByVersion EventMgr_sInstance          {0x0464a988, 0x047258c8}; // data: engine::event::EventMgr*
+        constexpr ByVersion EventMgr_isPlayingEvent     {0x00f202a8, 0x00f14cdc}; // bool (mgr, bool strict): mgr+0x58 != null
 
-        constexpr uintptr_t NinJoyNpadDevice_calc       = 0x029b442c; // sead::NinJoyNpadDevice::calc
+        constexpr ByVersion NinJoyNpadDevice_calc       {0x029b442c, 0x02a267bc}; // sead::NinJoyNpadDevice::calc
+
+        // for world.cpp and the Easy Mode
+        constexpr ByVersion WorldMgr_sInstance          {0x045f4ba8, 0x046cdf78}; // data: WorldManagerModule*
+        constexpr ByVersion WorldMgr_setWeather         {0x01da88a4, 0x01e0d604}; // (mgr, u32 weather, u32 now)
+        constexpr ByVersion WorldMgr_resetWeather       {0x01da89b4, 0x01e0d714}; // (mgr, u32 now)
+        constexpr ByVersion Gmd_sInstance               {0x04646c60, 0x04721b98}; // data: engine::gmd::GameDataMgr*
+        constexpr ByVersion Gmd_getBool                 {0x01189d4c, 0x011a87bc}; // bool (mgr, u8* out, u32 hash)
+        constexpr ByVersion Gmd_setBool                 {0x00a02aec, 0x00b20a48}; // (mgr, bool, u32 hash)
+        constexpr ByVersion Gmd_getInt                  {0x01057a08, 0x00f39b90}; // bool (mgr, s32* out, u32 hash)
+        constexpr ByVersion Gmd_setInt                  {0x00b90968, 0x00b51b08}; // (mgr, s32, u32 hash)
+        constexpr ByVersion PauseMgr_sInstance          {0x04664058, 0x04728688}; // data: PauseMgr*
+        constexpr ByVersion PlayerComp_setLinearVelocity {0x015ebbfc, 0x01621cbc}; // (player component, const Vec3f& speed, u64 0)
 
         // for draw.cpp
-        constexpr uintptr_t Inline_StealHeap            = 0x008111a8; // instr: x19 = some sead::Heap* while booting
-        constexpr uintptr_t Inline_InitDebugDrawersCall = 0x00ea5118; // instr: bl agl::init_debug_drawers, x1 = create arg
-        constexpr uintptr_t Inline_DrawLayerDebugCheck  = 0x00857f28; // instr: bics wzr, w9(0x28), w8 ; x21 = agl::lyr::Layer*
-        constexpr uintptr_t agl_InitDebugDrawers        = 0x00ea6834; // agl::init_debug_drawers(sead::Heap*, GraphicsModuleCreateArg&)
-        constexpr uintptr_t Layer_drawDebugInfo         = 0x00858998; // agl::lyr::Layer::drawDebugInfo_(const RenderInfo&)
-        constexpr uintptr_t TextWriter_ctor             = 0x0108ed1c; // sead::TextWriter::TextWriter(DrawContext*, const Viewport*)
-        constexpr uintptr_t TextWriter_dtor             = 0x029bc880; // sead::TextWriter::~TextWriter()
-        constexpr uintptr_t TextWriter_setupGraphics    = 0x0184c778; // static sead::TextWriter::setupGraphics(DrawContext*)
-        constexpr uintptr_t TextWriter_setCursorTopLeft = 0x0108ecd8; // sead::TextWriter::setCursorFromTopLeft(const Vector2f&)
-        constexpr uintptr_t TextWriter_printf           = 0x0184c9e0; // sead::TextWriter::printf(const char*, ...)
-        constexpr uintptr_t PrimDrawer_begin            = 0x021f74f8; // sead::PrimitiveDrawer::begin()
-        constexpr uintptr_t PrimDrawer_end              = 0x021f7520; // sead::PrimitiveDrawer::end()
-        constexpr uintptr_t PrimDrawer_drawQuad         = 0x021f7608; // sead::PrimitiveDrawer::drawQuad(const Color4f&, const Color4f&)
-        constexpr uintptr_t PrimDrawer_setDrawCtx       = 0x021f74f0; // sead::PrimitiveDrawer::setDrawCtx(DrawContext*)
-        constexpr uintptr_t PrimRendererBackend_got     = 0x04566488; // data: pointer to the primitive renderer backend pointer
+        constexpr ByVersion Inline_StealHeap            {0x008111a8, 0x007f61d0}; // instr: x19 = some sead::Heap* while booting
+        constexpr ByVersion Inline_InitDebugDrawersCall {0x00ea5118, 0x00a9123c}; // instr: bl agl::init_debug_drawers, x1 = create arg
+        constexpr ByVersion Inline_DrawLayerDebugCheck  {0x00857f28, 0x00818340}; // instr: bics wzr, w9(0x28), w8 ; x21 = agl::lyr::Layer*
+        constexpr ByVersion agl_InitDebugDrawers        {0x00ea6834, 0x00a92964}; // agl::init_debug_drawers(sead::Heap*, GraphicsModuleCreateArg&)
+        constexpr ByVersion Layer_drawDebugInfo         {0x00858998, 0x0081911c}; // agl::lyr::Layer::drawDebugInfo_(const RenderInfo&)
+        constexpr ByVersion TextWriter_ctor             {0x0108ed1c, 0x010ad510}; // sead::TextWriter::TextWriter(DrawContext*, const Viewport*)
+        constexpr ByVersion TextWriter_dtor             {0x029bc880, 0x02a2ea50}; // sead::TextWriter::~TextWriter()
+        constexpr ByVersion TextWriter_setupGraphics    {0x0184c778, 0x01888e6c}; // static sead::TextWriter::setupGraphics(DrawContext*)
+        constexpr ByVersion TextWriter_setCursorTopLeft {0x0108ecd8, 0x010ad4cc}; // sead::TextWriter::setCursorFromTopLeft(const Vector2f&)
+        constexpr ByVersion TextWriter_printf           {0x0184c9e0, 0x018890d4}; // sead::TextWriter::printf(const char*, ...)
+        constexpr ByVersion PrimDrawer_begin            {0x021f74f8, 0x022707c8}; // sead::PrimitiveDrawer::begin()
+        constexpr ByVersion PrimDrawer_end              {0x021f7520, 0x022707f0}; // sead::PrimitiveDrawer::end()
+        constexpr ByVersion PrimDrawer_drawQuad         {0x021f7608, 0x022708d8}; // sead::PrimitiveDrawer::drawQuad(const Color4f&, const Color4f&)
+        constexpr ByVersion PrimDrawer_setDrawCtx       {0x021f74f0, 0x022707c0}; // sead::PrimitiveDrawer::setDrawCtx(DrawContext*)
+        constexpr ByVersion PrimRendererBackend_got     {0x04566488, 0x0463cd48}; // data: pointer to the primitive renderer backend pointer
     }
 
     template<typename T> inline T Resolve(uintptr_t off) {
@@ -57,15 +94,16 @@ namespace totk {
 
     // engine::actor::ActorBase, only the parts we need
     namespace actor_off {
-        constexpr size_t Name     = 0x210; // sead::SafeString mActorName
-        constexpr size_t Position = 0x2AC; // sead::Vector3f   (checked in setPositionAndRotationDirect)
-        constexpr size_t Rotation = 0x2B8; // sead::Matrix33f  (checked in setPositionAndRotationDirect)
+        constexpr ByVersion Name      {0x210, 0x218}; // sead::SafeString mActorName
+        constexpr ByVersion Components{0x220, 0x228}; // pointer to the list of components
+        constexpr ByVersion Position  {0x2AC, 0x2B4}; // sead::Vector3f   (checked in setPositionAndRotationDirect)
+        constexpr ByVersion Rotation  {0x2B8, 0x2C0}; // sead::Matrix33f  (checked in setPositionAndRotationDirect)
     }
     struct ActorBase;
 
     // what you get back from a spawn, the actor itself comes a bit later (layout from lotuskit)
     namespace preactor_off {
-        constexpr size_t Actor = 0x60;     // ActorBase* mActor, empty until it's loaded
+        constexpr ByVersion Actor{0x60, 0x20}; // ActorBase* mActor, empty until it's loaded
     }
     struct PreActor;
     inline ActorBase* PreActorActor(PreActor* pa) { return *reinterpret_cast<ActorBase**>(reinterpret_cast<u8*>(pa) + preactor_off::Actor); }

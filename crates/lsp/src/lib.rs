@@ -47,8 +47,37 @@ pub struct Completion {
     pub sort: String,
 }
 
+/// Ersetzt einen Bereich durch neuen Text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextEdit {
+    pub range: Range,
+    pub text: String,
+}
+
+pub type Edits = Vec<(PathBuf, Vec<TextEdit>)>;
+
+/// Vorschlag von clangd, wie sich was reparieren oder umbauen lässt
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fix {
+    pub title: String,
+    edits: Option<Edits>,
+    command: Value,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Signature {
+    pub label: String,
+    /// Der Parameter, bei dem man gerade ist, in Zeichen
+    pub active: Option<(usize, usize)>,
+}
+
 #[derive(Debug)]
 pub enum Event {
+    Edits(Edits),
+    Signature(u64, Option<Signature>),
+    Fixes(u64, Vec<Fix>),
+    /// Bei Umbenennen und so soll man auch erfahren, warum es nicht geht.
+    Failed(String),
     Problems {
         path: PathBuf,
         problems: Vec<Problem>,
@@ -66,6 +95,11 @@ pub enum Request {
     Hover,
     Definition,
     References,
+    Signature,
+    Rename,
+    Format,
+    Fixes,
+    Command,
 }
 
 pub struct Client {
@@ -73,6 +107,7 @@ pub struct Client {
     outbox: Sender<Value>,
     inbox: Receiver<Value>,
     pending: Vec<(u64, Request)>,
+    formatted: Vec<(u64, PathBuf)>,
     next_id: u64,
     is_ready: bool,
     waiting: Vec<Value>,
@@ -141,6 +176,7 @@ impl Client {
                 "--query-driver=**/aarch64-none-elf-*",
                 "--background-index",
                 "--header-insertion=never",
+                "--fallback-style=WebKit",
                 "--completion-style=detailed",
                 "--limit-results=100",
                 "--log=error",
@@ -179,6 +215,7 @@ impl Client {
             outbox,
             inbox,
             pending: Vec::new(),
+            formatted: Vec::new(),
             next_id: 1,
             is_ready: false,
             waiting: Vec::new(),
@@ -192,7 +229,14 @@ impl Client {
                 "capabilities": {
                     "offsetEncoding": ["utf-32"],
                     "general": {"positionEncodings": ["utf-32"]},
+                    "workspace": {"applyEdit": true},
                     "textDocument": {
+                        "codeAction": {"codeActionLiteralSupport": {
+                            "codeActionKind": {"valueSet": ["quickfix", "refactor"]},
+                        }},
+                        "signatureHelp": {"signatureInformation": {
+                            "parameterInformation": {"labelOffsetSupport": true},
+                        }},
                         "completion": {"completionItem": {"snippetSupport": false}},
                         "hover": {"contentFormat": ["plaintext"]},
                         "publishDiagnostics": {"relatedInformation": true},
@@ -246,24 +290,83 @@ impl Client {
     }
 
     pub fn request(&mut self, kind: Request, path: &Path, at: Position) -> u64 {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.pending.push((id, kind));
         let method = match kind {
             Request::Completion => "completion",
             Request::Hover => "hover",
             Request::Definition => "definition",
             Request::References => "references",
+            _ => "signatureHelp",
         };
-        self.send(json!({
-            "jsonrpc": "2.0", "id": id, "method": format!("textDocument/{method}"),
-            "params": {
-                "textDocument": {"uri": to_uri(path)},
-                "position": {"line": at.line, "character": at.column},
-                "context": {"includeDeclaration": true, "triggerKind": 1},
-            },
-        }));
+        let mut context = json!({"includeDeclaration": true, "triggerKind": 1});
+        if kind == Request::Signature {
+            context["isRetrigger"] = false.into();
+        }
+        let params = json!({
+            "textDocument": {"uri": to_uri(path)},
+            "position": {"line": at.line, "character": at.column},
+            "context": context,
+        });
+        self.ask(kind, &format!("textDocument/{method}"), params)
+    }
+
+    fn ask(&mut self, kind: Request, method: &str, params: Value) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.pending.push((id, kind));
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
         id
+    }
+
+    /// Die Antwort kommt als `Event::Edits`.
+    pub fn rename(&mut self, path: &Path, at: Position, name: &str) {
+        let params = json!({
+            "textDocument": {"uri": to_uri(path)},
+            "position": {"line": at.line, "character": at.column},
+            "newName": name,
+        });
+        self.ask(Request::Rename, "textDocument/rename", params);
+    }
+
+    /// Ohne Bereich wird die ganze Datei aufgeräumt.
+    pub fn format(&mut self, path: &Path, range: Option<Range>) {
+        let mut params = json!({
+            "textDocument": {"uri": to_uri(path)},
+            "options": {"tabSize": 4, "insertSpaces": true},
+        });
+        let mut method = "textDocument/formatting";
+        if let Some(range) = range {
+            params["range"] = from_range(range);
+            method = "textDocument/rangeFormatting";
+        }
+        self.formatted.push((self.next_id, path.to_owned()));
+        self.ask(Request::Format, method, params);
+    }
+
+    pub fn fixes(&mut self, path: &Path, range: Range, problems: &[Problem]) -> u64 {
+        let problems = problems.iter().map(|p| {
+            json!({
+                "range": from_range(p.range), "message": p.message,
+                "severity": if p.is_error { 1 } else { 2 },
+            })
+        });
+        let params = json!({
+            "textDocument": {"uri": to_uri(path)},
+            "range": from_range(range),
+            "context": {"diagnostics": problems.collect::<Vec<_>>()},
+        });
+        self.ask(Request::Fixes, "textDocument/codeAction", params)
+    }
+
+    /// Manche Vorschläge muss clangd erst ausrechnen, die kommen dann als `Event::Edits`.
+    pub fn apply(&mut self, fix: Fix) -> Option<Edits> {
+        if fix.edits.is_some() {
+            return fix.edits;
+        }
+        let params = json!({
+            "command": fix.command["command"], "arguments": fix.command["arguments"],
+        });
+        self.ask(Request::Command, "workspace/executeCommand", params);
+        None
     }
 
     pub fn poll(&mut self) -> Vec<Event> {
@@ -292,6 +395,14 @@ impl Client {
                     problems: list(&params["diagnostics"]).filter_map(problem).collect(),
                 });
             }
+            if method == "workspace/applyEdit" {
+                let id = &message["id"];
+                let answer = json!({"applied": true});
+                let _ = self
+                    .outbox
+                    .send(json!({"jsonrpc": "2.0", "id": id, "result": answer}));
+                return Some(Event::Edits(edits(&message["params"]["edit"])));
+            }
             // rückfragen wie „progress anlegen“ einfach abnicken
             if !message["id"].is_null() {
                 let id = &message["id"];
@@ -314,7 +425,21 @@ impl Client {
         let at = self.pending.iter().position(|(i, _)| *i == id)?;
         let (_, kind) = self.pending.remove(at);
         let result = &message["result"];
+        let error = message["error"]["message"].as_str();
+        let loud = matches!(kind, Request::Rename | Request::Format | Request::Command);
+        if let Some(error) = error.filter(|_| loud) {
+            return Some(Event::Failed(error.to_owned()));
+        }
         Some(match kind {
+            Request::Rename => Event::Edits(edits(result)),
+            Request::Format => {
+                let at = self.formatted.iter().position(|f| f.0 == id)?;
+                let (_, path) = self.formatted.remove(at);
+                Event::Edits(vec![(path, list(result).filter_map(edit).collect())])
+            }
+            Request::Signature => Event::Signature(id, signature(result)),
+            Request::Fixes => Event::Fixes(id, list(result).filter_map(fix).collect()),
+            Request::Command => return None,
             Request::Hover => {
                 let text = result["contents"]["value"].as_str().map(str::to_owned);
                 Event::Hover(id, text.filter(|t| !t.is_empty()))
@@ -358,6 +483,62 @@ fn range(v: &Value) -> Option<Range> {
         start: position(&v["start"])?,
         end: position(&v["end"])?,
     })
+}
+
+fn from_range(range: Range) -> Value {
+    let place = |p: Position| json!({"line": p.line, "character": p.column});
+    json!({"start": place(range.start), "end": place(range.end)})
+}
+
+fn edit(v: &Value) -> Option<TextEdit> {
+    Some(TextEdit {
+        range: range(&v["range"])?,
+        text: v["newText"].as_str()?.to_owned(),
+    })
+}
+
+fn edits(v: &Value) -> Edits {
+    let files = v["changes"].as_object().into_iter().flatten();
+    files
+        .filter_map(|(uri, all)| Some((from_uri(uri)?, list(all).filter_map(edit).collect())))
+        .collect()
+}
+
+fn fix(v: &Value) -> Option<Fix> {
+    // nackte befehle haben den namen direkt in „command“ stehen
+    let command = if v["command"].is_string() {
+        v
+    } else {
+        &v["command"]
+    };
+    let edits = v["edit"].is_object().then(|| edits(&v["edit"]));
+    if edits.is_none() && !command.is_object() {
+        return None;
+    }
+    Some(Fix {
+        title: v["title"].as_str()?.to_owned(),
+        edits,
+        command: command.clone(),
+    })
+}
+
+fn signature(v: &Value) -> Option<Signature> {
+    let index = v["activeSignature"].as_u64().unwrap_or(0) as usize;
+    let one = v["signatures"].get(index)?;
+    let label = one["label"].as_str()?.to_owned();
+    let number = v["activeParameter"].as_u64().unwrap_or(0) as usize;
+    let place = &one["parameters"][number]["label"];
+    let active = match place.as_str() {
+        Some(text) => label.find(text).map(|at| {
+            let start = label[..at].chars().count();
+            (start, start + text.chars().count())
+        }),
+        None => place[0]
+            .as_u64()
+            .zip(place[1].as_u64())
+            .map(|(a, b)| (a as usize, b as usize)),
+    };
+    Some(Signature { label, active })
 }
 
 fn location(v: &Value) -> Option<Location> {

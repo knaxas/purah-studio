@@ -1,10 +1,12 @@
 //! Einheitlicher Zugang: Bytes rein, Text raus und zurück
+use std::collections::HashMap;
+
 use crate::{
     Result,
     aamp::Aamp,
     byml::Byml,
     invalid,
-    msbt::Msbt,
+    msbt::{Message, Msbt},
     restbl::Restbl,
     text::{Doc, Kind, parse_int},
     tree::{TreeFile, TreeKind},
@@ -38,6 +40,15 @@ impl Codec {
         }))
     }
 
+    pub fn has_nodes(&self) -> bool {
+        matches!(self, Self::Tree(t) if matches!(t.kind, TreeKind::Ainb | TreeKind::Asb | TreeKind::Evfl))
+    }
+
+    /// Navigation und Stoff sind auch Phive, haben aber kein Netz.
+    pub fn has_collision(&self) -> bool {
+        matches!(self, Self::Tree(t) if t.kind == TreeKind::Phive && t.has_mesh())
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             Self::Byml(_) => "BYML",
@@ -50,6 +61,13 @@ impl Codec {
                 TreeKind::Asb => "ASB",
                 TreeKind::Baev => "BAEV",
                 TreeKind::Bfres => "BFRES",
+                TreeKind::Phive => "Phive",
+                TreeKind::Flyt => "BFLYT",
+                TreeKind::Flan => "BFLAN",
+                TreeKind::Fcpx => "BFCPX",
+                TreeKind::Cai => "Blueprint",
+                TreeKind::Star => "Name list",
+                TreeKind::Save => "Save file",
             },
         }
     }
@@ -84,17 +102,33 @@ impl Codec {
                 let Kind::Map(items) = &doc.kind else {
                     return doc.error("“Name: text” is expected here");
                 };
-                if items.len() != msbt.messages.len() {
-                    return invalid("Texts can only be changed, not added or removed");
-                }
-                for (message, (label, value)) in msbt.messages.iter_mut().zip(items) {
-                    if message.label != *label {
-                        return value.error(format!("“{}” is expected here", message.label));
-                    }
+                let same = items.len() == msbt.messages.len()
+                    && items
+                        .iter()
+                        .zip(&msbt.messages)
+                        .all(|(a, b)| a.0 == b.label);
+                let old = std::mem::take(&mut msbt.messages);
+                let by_label: HashMap<&str, &Message> =
+                    old.iter().map(|m| (m.label.as_str(), m)).collect();
+                for (label, value) in items {
                     let Kind::Scalar { text, .. } = &value.kind else {
                         return value.error("A text is expected here");
                     };
+                    if label.is_empty() || label.len() > 255 {
+                        return value.error("The name must have 1 to 255 characters");
+                    }
+                    // neue einträge übernehmen die eigenschaften vom eintrag drüber
+                    let like = by_label.get(label.as_str()).copied();
+                    let like = like.or(msbt.messages.last()).or(old.first());
+                    let Some(mut message) = like.cloned() else {
+                        return value.error("This file is empty, so no text can be added");
+                    };
+                    message.label.clone_from(label);
                     message.text.clone_from(text);
+                    msbt.messages.push(message);
+                }
+                if !same {
+                    msbt.rebuild()?;
                 }
                 msbt.write()
             }

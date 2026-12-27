@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant, SystemTime},
@@ -7,27 +7,32 @@ use std::{
 
 use build::{Options, Severity};
 use eframe::egui::{
-    Context, Event, Id, Key, Modal, Modifiers, ScrollArea, TextEdit, Ui, WidgetText,
+    Button, Context, Event, Id, Key, Modal, Modifiers, RichText, ScrollArea, TextEdit, Ui,
+    WidgetText,
 };
-use egui_dock::{DockArea, DockState, NodeIndex, TabViewer, tab_viewer::OnCloseResponse};
+use egui_dock::{DockArea, DockState, NodeIndex, NodePath, TabViewer, tab_viewer::OnCloseResponse};
 use formats::edit::Codec;
-use project::easy::{HEADER, MAIN, Place, insert_code};
+use project::easy::{HEADER, MAIN, Place, VERSIONS, insert_code};
 use project::{GamePath, Mod, ModKind, Workspace, create_mod};
 
 use symbols::{Hook, HookKind, Signature};
 
 use crate::{
-    code::{CodeHelp, Found},
+    code::{CodeHelp, Found, apply_edits},
     document::{Document, Loaded, Source, View, load},
     easy_page::Easy,
-    editor::CodeEditor,
+    editor::{Buffer, CodeEditor},
+    forms::{Forms, Request},
     hex::HexView,
     jobs::Job,
     knowledge::Knowledge,
+    live::Wish,
+    map_view::MapView,
     panels::{Command, GameFiles, Live, Output, ProjectFiles, Search, is_archive, jump, reveal},
     recovery::{Draft, Recovery, Session},
     shared::{BAD, Shared, WARNING, title},
     testing::Testing,
+    workshop::{Outcome, Workshop},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +40,9 @@ pub enum Tab {
     Document(u64),
     Project,
     Easy,
+    Workshop,
+    Values,
+    Map,
     Game,
     Search,
     Output,
@@ -57,12 +65,19 @@ enum Dialog {
         error: String,
     },
     GoTo(String),
+    RenameSymbol(String, String),
     QuickOpen(String),
     NewFile(PathBuf, String, String),
     Rename(PathBuf, String, String),
     CloseTab(u64),
     Reset(GamePath),
+    Duplicate(GamePath, String, String),
     NewHook(HookForm),
+}
+
+fn symbol_name(name: &str) -> bool {
+    let word = name.chars().all(|c| c.is_alphanumeric() || c == '_');
+    word && name.starts_with(|c: char| c.is_alphabetic() || c == '_')
 }
 
 struct HookForm {
@@ -95,6 +110,11 @@ pub struct Workbench {
     pub workspace: Option<Arc<Workspace>>,
     tried_dump: Option<PathBuf>,
     pub documents: HashMap<u64, Document>,
+    /// Bleiben offen, weil bearbeitet. Alles andere macht der nächsten Datei Platz.
+    kept: HashSet<u64>,
+    pinned: HashSet<u64>,
+    /// Werden angepinnt, sobald sie geladen sind
+    pin_next: Vec<Source>,
     next_id: u64,
     pub active: Option<u64>,
     dock: DockState<Tab>,
@@ -111,6 +131,12 @@ pub struct Workbench {
     loading: Vec<Loading>,
     saving: Vec<Saving>,
     after_save: Option<After>,
+    pub workshop: Workshop,
+    forms: Forms,
+    pub map: MapView,
+    outcome: Option<Outcome>,
+    /// Offene Spieldateien neu laden
+    stale: bool,
     pub quit_now: bool,
     pub needs_tools: bool,
     pub commands: Vec<Command>,
@@ -132,7 +158,13 @@ fn start_layout() -> DockState<Tab> {
     let [main, _] = tree.split_left(
         NodeIndex::root(),
         0.3,
-        vec![Tab::Project, Tab::Easy, Tab::Game, Tab::Search],
+        vec![
+            Tab::Project,
+            Tab::Easy,
+            Tab::Workshop,
+            Tab::Game,
+            Tab::Search,
+        ],
     );
     let _ = main;
     dock
@@ -158,6 +190,9 @@ impl Workbench {
             workspace: None,
             tried_dump: None,
             documents: HashMap::new(),
+            kept: HashSet::new(),
+            pinned: HashSet::new(),
+            pin_next: Vec::new(),
             next_id: 1,
             active: None,
             dock: start_layout(),
@@ -173,6 +208,11 @@ impl Workbench {
             loading: Vec::new(),
             saving: Vec::new(),
             after_save: None,
+            workshop: Workshop::default(),
+            forms: Forms::default(),
+            map: MapView::default(),
+            outcome: None,
+            stale: false,
             quit_now: false,
             needs_tools: false,
             commands: Vec::new(),
@@ -203,7 +243,7 @@ impl Workbench {
                 _ => continue,
             };
             let name = source.full();
-            let id = match load(&source, self.workspace.as_deref()) {
+            let id = match load(&source, self.workspace.as_ref()) {
                 Ok(loaded) => {
                     let mut document = Document::new(ctx, source, loaded);
                     if let Some(bytes) = draft.bytes {
@@ -267,6 +307,9 @@ impl Workbench {
                 self.project = Some(project);
                 self.files = ProjectFiles::default();
                 self.easy = Easy::default();
+                self.workshop.reset();
+                self.forms = Forms::default();
+                self.map.reset();
                 self.game.refresh();
                 self.open_workspace(shared);
                 self.show(Tab::Project);
@@ -279,19 +322,36 @@ impl Workbench {
         }
     }
 
+    pub fn show_map(&mut self, ctx: &Context, path: &str) {
+        if let Some(workspace) = self.workspace.clone() {
+            self.map.open_file(ctx, &workspace, &GamePath(path.into()));
+            self.show(Tab::Map);
+        }
+    }
+
     pub fn show(&mut self, tab: Tab) {
         let path = self.dock.find_tab(&tab).or_else(|| {
             // neue dokumente neben offene dokumente, sonst über die ausgabe
             let next_to = self.dock.iter_all_tabs().find_map(|(path, t)| {
-                let same = matches!((t, tab), (Tab::Document(_), Tab::Document(_)));
-                let side =
-                    |t: &Tab| matches!(t, Tab::Project | Tab::Easy | Tab::Game | Tab::Search);
+                let same = matches!(
+                    (t, tab),
+                    (
+                        Tab::Document(_) | Tab::Values | Tab::Map,
+                        Tab::Document(_) | Tab::Values | Tab::Map
+                    )
+                );
+                let side = |t: &Tab| {
+                    matches!(
+                        t,
+                        Tab::Project | Tab::Easy | Tab::Workshop | Tab::Game | Tab::Search
+                    )
+                };
                 let below = |t: &Tab| matches!(t, Tab::Output | Tab::Symbols | Tab::Testing);
                 (same || side(t) && side(&tab) || below(t) && below(&tab)).then_some(path)
             });
             match next_to {
                 Some(path) => self.dock.set_focused_node_and_surface(path.node_path()),
-                None if matches!(tab, Tab::Document(_)) => {
+                None if matches!(tab, Tab::Document(_) | Tab::Map) => {
                     let output = self.dock.find_tab(&Tab::Output);
                     let node = output.map_or(NodeIndex::root(), |p| p.node);
                     let main = self.dock.main_surface_mut();
@@ -319,9 +379,38 @@ impl Workbench {
     pub fn add_document(&mut self, document: Document) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
+        let is_note = |d: &Document| matches!(d.source, Source::Note(_));
+        let note = is_note(&document);
+        if let Some(i) = self.pin_next.iter().position(|s| *s == document.source) {
+            self.pin_next.remove(i);
+            self.pinned.insert(id);
+        }
         self.documents.insert(id, document);
         self.show(Tab::Document(id));
+        // ergebnislisten und dateien haben je ihren eigenen platz, sonst wär die liste nach einem klick weg
+        let old = self.documents.iter().filter(|(other, d)| {
+            let busy = d.is_busy() || self.saving.iter().any(|s| s.id == **other);
+            **other != id && is_note(d) == note && !self.stays(**other) && !d.is_modified() && !busy
+        });
+        let old: Vec<u64> = old.map(|(other, _)| *other).collect();
+        if !old.is_empty() {
+            old.into_iter().for_each(|other| self.close(other));
+            self.show(Tab::Document(id));
+        }
         id
+    }
+
+    fn stays(&self, id: u64) -> bool {
+        self.kept.contains(&id) || self.pinned.contains(&id)
+    }
+
+    fn pin(&mut self, ctx: &Context, source: Source) {
+        let known = self.documents.iter().find(|(_, d)| d.source == source);
+        match known.map(|(id, _)| *id) {
+            Some(id) => _ = self.pinned.insert(id),
+            None => self.pin_next.push(source.clone()),
+        }
+        self.open(ctx, source, None);
     }
 
     pub fn document(&self) -> Option<&Document> {
@@ -338,6 +427,9 @@ impl Workbench {
             || self.output.job.is_some()
             || self.knowledge.is_busy()
             || self.testing.is_busy()
+            || self.workshop.is_busy()
+            || self.forms.is_busy()
+            || self.map.is_busy()
             || self.code.is_starting()
             || self.documents.values().any(Document::is_busy)
     }
@@ -348,6 +440,8 @@ impl Workbench {
 
     pub fn is_modified(&self) -> bool {
         self.documents.values().any(Document::is_modified)
+            || self.forms.is_modified()
+            || self.map.is_modified()
     }
 
     /// Liegt die Datei in einem Dump, wird sie als Spieldatei geöffnet statt direkt.
@@ -398,7 +492,7 @@ impl Workbench {
         }
         let workspace = self.workspace.clone();
         let wanted = source.clone();
-        let job = Job::start(ctx, move |_| load(&wanted, workspace.as_deref()));
+        let job = Job::start(ctx, move |_| load(&wanted, workspace.as_ref()));
         self.loading.push((source, target, job));
     }
 
@@ -436,6 +530,22 @@ impl Workbench {
 
     pub fn save_all(&mut self, ctx: &Context, after: Option<After>) {
         self.after_save = after;
+        if let Some(workspace) = &self.workspace
+            && let Err(e) = self.forms.save(workspace)
+        {
+            self.status = e;
+            self.after_save = None;
+            return;
+        }
+        if self.map.is_modified() {
+            if let Err(e) = self.map.save() {
+                self.status = e;
+                self.after_save = None;
+                self.show(Tab::Map);
+                return;
+            }
+            self.game.refresh();
+        }
         let mut ids: Vec<u64> = self.documents.keys().copied().collect();
         ids.sort_unstable();
         // zwei dateien im selben archiv gleichzeitig speichern würde eine davon verlieren
@@ -595,14 +705,23 @@ impl Workbench {
 
     /// PNG oder WAV auf eine passende offene Datei gezogen
     pub fn drop_file(&mut self, ctx: &Context, path: &Path) -> bool {
-        let Some(View::Media(media)) = self.document_mut().map(|d| &mut d.view) else {
-            return false;
-        };
-        let fits = media.accepts(path) && !media.read_only && !media.is_busy();
-        if fits {
-            media.replace_shown(ctx, path.to_owned());
+        match self.document_mut().map(|d| &mut d.view) {
+            Some(View::Media(media)) => {
+                let fits = media.accepts(path) && !media.read_only && !media.is_busy();
+                if fits {
+                    media.replace_shown(ctx, path.to_owned());
+                }
+                fits
+            }
+            Some(View::Model(model)) => {
+                let fits = model.accepts(path) && !model.read_only && !model.is_busy();
+                if fits {
+                    model.import(ctx, path.to_owned());
+                }
+                fits
+            }
+            _ => false,
         }
-        fits
     }
 
     fn store_drafts(&mut self) {
@@ -649,14 +768,20 @@ impl Workbench {
                 continue;
             };
             let (source, target, _) = self.loading.remove(i);
+            let wanted = source.clone();
             match result.unwrap_or(Err("Something crashed while opening.".into())) {
                 Ok(loaded) => {
                     let id = self.add_document(Document::new(ctx, source, loaded));
                     self.go_to(id, target);
                 }
-                Err(e) => shared.notices.push(e),
+                Err(e) => {
+                    self.pin_next.retain(|s| *s != wanted);
+                    shared.notices.push(e);
+                }
             }
         }
+        let edited = self.documents.iter().filter(|(_, d)| d.is_modified());
+        self.kept.extend(edited.map(|(id, _)| *id));
         while let Some((i, result)) = self
             .saving
             .iter()
@@ -677,6 +802,20 @@ impl Workbench {
             }
         }
         self.search.poll();
+        if let Some(outcome) = self.workshop.poll().or(self.outcome.take()) {
+            self.finish_outcome(ctx, outcome);
+        }
+        if std::mem::take(&mut self.stale) {
+            let open: Vec<u64> = self
+                .documents
+                .iter()
+                .filter(|(_, d)| matches!(d.source, Source::Game(_)) && !d.is_modified())
+                .map(|(id, _)| *id)
+                .collect();
+            for id in open {
+                self.reload(ctx, shared, id);
+            }
+        }
         self.knowledge.update(ctx, shared);
         self.testing.update(ctx, shared);
         let found = self.code.update(
@@ -698,6 +837,8 @@ impl Workbench {
                 self.search.show_places(&name, &places);
                 self.show(Tab::Search);
             }
+            Some(Found::Edits(edits)) => self.apply_edits(edits),
+            Some(Found::Failed(text)) => self.status = text,
             Some(_) => self.status = "Nothing found".into(),
             None => {}
         }
@@ -744,7 +885,7 @@ impl Workbench {
             let (line, column) = e.buffer.position(e.buffer.selection().head);
             (line, column)
         });
-        match load(&old.source, self.workspace.as_deref()) {
+        match load(&old.source, self.workspace.as_ref()) {
             Ok(loaded) => {
                 let document = Document::new(ctx, old.source.clone(), loaded);
                 self.documents.insert(id, document);
@@ -756,6 +897,8 @@ impl Workbench {
 
     pub fn close(&mut self, id: u64) {
         self.documents.remove(&id);
+        self.kept.remove(&id);
+        self.pinned.remove(&id);
         self.dock.retain_tabs(|t| *t != Tab::Document(id));
         if self.active == Some(id) {
             self.active = self.dock.iter_all_tabs().find_map(|(_, t)| match t {
@@ -783,6 +926,14 @@ impl Workbench {
             }
             Command::Open(source, target) => {
                 self.open(ctx, source, target);
+                Ok(())
+            }
+            Command::Pin(source) => {
+                let source = match source {
+                    Source::File(path) => self.resolve(shared, &path),
+                    other => other,
+                };
+                self.pin(ctx, source);
                 Ok(())
             }
             Command::ShowHex(path) => workspace
@@ -852,6 +1003,27 @@ impl Workbench {
                 self.build(ctx, shared, true, false);
                 Ok(())
             }
+            Command::Map(path) => {
+                if let Some(workspace) = self.workspace.clone() {
+                    self.map.open_file(ctx, &workspace, &path);
+                    self.show(Tab::Map);
+                }
+                Ok(())
+            }
+            Command::Form(path) => {
+                self.outcome = Some(Outcome::Open(Request::File(path)));
+                Ok(())
+            }
+            Command::NewActor(name) => {
+                self.workshop.copy_actor(&name);
+                self.show(Tab::Workshop);
+                Ok(())
+            }
+            Command::Duplicate(path) => {
+                let name = path.name().to_owned();
+                self.dialog = Some(Dialog::Duplicate(path, name, String::new()));
+                Ok(())
+            }
             Command::Compare(path) => self.compare(ctx, &path),
             Command::Extract(path) => self.extract(&path),
             Command::Replace(path) => self.replace(&path),
@@ -869,8 +1041,15 @@ impl Workbench {
 
     fn word(&self) -> Option<String> {
         let editor = self.document()?.editor()?;
-        let word = editor.buffer.word_at(editor.buffer.selection().head);
-        Some(editor.buffer.rope().slice(word.range()).to_string())
+        let at = |pos| {
+            let word = editor.buffer.word_at(pos).range();
+            editor.buffer.rope().slice(word).to_string()
+        };
+        let head = editor.buffer.selection().head;
+        let word = at(head);
+        // gleich hinter dem wort zählt auch noch
+        let before = editor.buffer.position(head).1 > 0 && !symbol_name(&word);
+        Some(if before { at(head - 1) } else { word })
     }
 
     /// Offset unter dem Cursor
@@ -901,11 +1080,104 @@ impl Workbench {
             .request(lsp::Request::References, &self.documents, self.active);
     }
 
+    pub fn format_code(&mut self) {
+        self.code.format(&self.documents, self.active);
+    }
+
+    pub fn find_fixes(&mut self) {
+        self.code.find_fixes(&self.documents, self.active);
+    }
+
+    pub fn rename_symbol(&mut self) {
+        let word = self.word().filter(|w| symbol_name(w));
+        if let Some(word) = word {
+            self.dialog = Some(Dialog::RenameSymbol(word.clone(), word));
+        }
+    }
+
+    /// Offene Dateien ändert es im Editor, da geht Strg+Z. Der Rest wird gleich gespeichert.
+    fn apply_edits(&mut self, edits: lsp::Edits) {
+        let edits: lsp::Edits = edits.into_iter().filter(|e| !e.1.is_empty()).collect();
+        let Some(root) = self.project.as_ref().map(|p| p.root.join("code")) else {
+            return;
+        };
+        if edits.is_empty() {
+            self.status = "Nothing to change".into();
+            return;
+        }
+        let open = |path: &Path| {
+            let source = Source::File(path.to_owned());
+            let found = self.documents.iter().find(|(_, d)| d.source == source);
+            found.map(|(id, d)| (*id, d))
+        };
+        let mut closed = Vec::new();
+        for (path, list) in &edits {
+            if !path.starts_with(&root) {
+                self.status = format!("{} is not part of your mod", path.display());
+                return;
+            }
+            match open(path) {
+                Some((_, document)) => {
+                    if !self.code.is_current(path, document) {
+                        self.status = "The code has changed meanwhile, please try again".into();
+                        return;
+                    }
+                }
+                None => match std::fs::read_to_string(path) {
+                    Ok(text) => {
+                        let mut buffer = Buffer::new(&text);
+                        apply_edits(&mut buffer, list);
+                        closed.push((path, buffer.rope().to_string()));
+                    }
+                    Err(e) => {
+                        self.status = format!("{}: {e}", path.display());
+                        return;
+                    }
+                },
+            }
+        }
+        let ids: Vec<Option<u64>> = edits.iter().map(|e| open(&e.0).map(|f| f.0)).collect();
+        for (path, text) in closed {
+            if let Err(e) = project::write_atomic(path, text.as_bytes()) {
+                self.status = format!("{}: {e}", path.display());
+                return;
+            }
+        }
+        for ((_, list), id) in edits.iter().zip(ids) {
+            let document = id.and_then(|id| self.documents.get_mut(&id));
+            if let Some(editor) = document.and_then(Document::editor_mut) {
+                let head = editor.buffer.position(editor.buffer.selection().head);
+                apply_edits(&mut editor.buffer, list);
+                let head = editor.buffer.offset(head.0, head.1);
+                editor.buffer.move_to(head, false);
+                editor.touched();
+            }
+        }
+        let places: usize = edits.iter().map(|e| e.1.len()).sum();
+        self.status = format!("Changed {places} places in {} files", edits.len());
+    }
+
+    /// Öffnet die Patch-Datei vom Mod, beim ersten Mal mit Beispielen drin.
+    pub fn open_patches(&mut self, ctx: &Context, shared: &mut Shared, cheats: bool) {
+        let version = self.target_version(shared);
+        let Some(project) = &self.project else { return };
+        match build::patch::create(project, cheats, &version) {
+            Ok(path) => {
+                self.files.tree.refresh();
+                self.open(ctx, Source::File(path), None);
+            }
+            Err(e) => shared.notices.push(e),
+        }
+    }
+
     fn target_version(&self, shared: &Shared) -> String {
         let own = self.project.as_ref().and_then(|p| shared.targets(&p.root));
-        let game = || shared.settings.game().map(|g| g.version.clone());
-        let own = own.and_then(|t| t.first().cloned());
-        own.or_else(game).unwrap_or_default()
+        let game = shared.settings.game().map(|g| g.version.clone());
+        match own {
+            Some(own) if !game.as_ref().is_some_and(|g| own.contains(g)) => own.first().cloned(),
+            _ => game,
+        }
+        .unwrap_or_default()
     }
 
     fn new_hook(&mut self, version: String, offset: Option<u32>) {
@@ -1026,6 +1298,29 @@ impl Workbench {
         editor.go_to(line.unwrap_or(0) + 2, 12);
         self.show(Tab::Document(id));
         Ok(())
+    }
+
+    fn finish_outcome(&mut self, ctx: &Context, outcome: Outcome) {
+        match outcome {
+            Outcome::Open(request) => {
+                if let Some(workspace) = &self.workspace {
+                    self.forms.open(ctx, workspace, request);
+                    self.show(Tab::Values);
+                }
+            }
+            Outcome::Report(title, text, wrote) => {
+                let mut document = Document::note(ctx, &title, &text);
+                if let Some(editor) = document.editor_mut() {
+                    editor.links = true;
+                }
+                self.add_document(document);
+                if wrote {
+                    self.game.refresh();
+                    self.files.tree.refresh();
+                    self.stale = true;
+                }
+            }
+        }
     }
 
     fn need_workspace(&self) -> Result<Arc<Workspace>, String> {
@@ -1212,6 +1507,19 @@ impl Workbench {
         if pressed(ui, Modifiers::SHIFT, Key::F12) {
             self.find_references();
         }
+        if pressed(ui, none, Key::F2) {
+            self.rename_symbol();
+        }
+        if pressed(ui, Modifiers::ALT | Modifiers::SHIFT, Key::F) {
+            self.format_code();
+        }
+        if pressed(ui, ctrl, Key::Period) {
+            self.find_fixes();
+        }
+        if pressed(ui, ctrl_shift, Key::Space) {
+            self.code
+                .request(lsp::Request::Signature, &self.documents, self.active);
+        }
         if pressed(ui, ctrl, Key::Space) {
             self.code
                 .request(lsp::Request::Completion, &self.documents, self.active);
@@ -1300,7 +1608,9 @@ impl Workbench {
         }
         self.dock = dock;
         self.code
-            .after_editor(ui, &mut self.documents, self.active, &self.knowledge);
+            .after_editor(ui, &mut self.documents, self.active, &self.knowledge)
+            .into_iter()
+            .for_each(|edits| self.apply_edits(edits));
         for id in closing {
             self.request_close(id);
         }
@@ -1349,10 +1659,10 @@ impl Workbench {
                         if shared.text_files().is_none() {
                             ui.weak("Text on the screen is off until you add the font, see Settings.");
                         }
-                        if shared.settings.game().is_some_and(|g| g.version != "1.0.0") {
+                        if shared.settings.game().is_some_and(|g| !VERSIONS.contains(&&*g.version)) {
                             ui.colored_label(
                                 WARNING,
-                                "The template's offsets are for 1.0.0. For other versions you have to transfer them.",
+                                "The template works with 1.0.0 and 1.2.1. For other versions you have to transfer its offsets.",
                             );
                         }
                     }
@@ -1375,10 +1685,16 @@ impl Workbench {
                                         shared.notices.push(e);
                                     }
                                     let game = shared.settings.game().map(|g| g.version.clone());
-                                    let easy = self.easy_mod.then(|| project::easy::VERSION.to_owned());
-                                    if let Some(version) = easy.or(game) {
-                                        shared.set_targets(&project.root, vec![version]);
-                                    }
+                                    // die vorlage kann beide versionen auf einmal
+                                    let both = || VERSIONS.map(str::to_owned).to_vec();
+                                    let targets = match game {
+                                        Some(v) if *kind == ModKind::Romfs => vec![v],
+                                        Some(v) if !self.easy_mod && !VERSIONS.contains(&&*v) => {
+                                            vec![v]
+                                        }
+                                        _ => both(),
+                                    };
+                                    shared.set_targets(&project.root, targets);
                                     opened = self.open_project(shared, &project.root);
                                     let main = project.root.join("code/source/program/main.cpp");
                                     if self.easy_mod {
@@ -1443,9 +1759,20 @@ impl Workbench {
                                     editor.go_to(number.saturating_sub(1), 0);
                                 }
                                 View::Hex(hex) => hex.go_to(number),
-                                View::Media(_) => {}
+                                View::Media(_) | View::Model(_) | View::Links(_) => {}
                             }
                         }
+                    }
+                }
+                Dialog::RenameSymbol(old, name) => {
+                    let label = ui.label(format!("New name for {old}"));
+                    let field = ui.add(TextEdit::singleline(name)).labelled_by(label.id);
+                    field.request_focus();
+                    let valid = symbol_name(name);
+                    let ok = ui.add_enabled(valid, Button::new("Rename")).clicked();
+                    if ok || enter && valid {
+                        keep = false;
+                        self.code.rename(&self.documents, self.active, name);
                     }
                 }
                 Dialog::QuickOpen(text) => {
@@ -1503,19 +1830,41 @@ impl Workbench {
                         keep &= !ui.button("Cancel").clicked();
                     });
                 }
+                Dialog::Duplicate(path, name, error) => {
+                    let label = ui.label("Name of the copy");
+                    ui.add_sized([500.0, 22.0], TextEdit::singleline(name))
+                        .labelled_by(label.id);
+                    ui.colored_label(BAD, error.as_str());
+                    ui.horizontal(|ui| {
+                        if ui.button("Copy").clicked() || enter {
+                            let end = path.0.len() - path.name().len();
+                            let target = GamePath(format!("{}{}", &path.0[..end], name.trim()));
+                            match self.need_workspace().and_then(|w| w.copy(path, &target)) {
+                                Ok(()) => {
+                                    self.game.refresh();
+                                    keep = false;
+                                }
+                                Err(e) => *error = e,
+                            }
+                        }
+                        keep &= !ui.button("Cancel").clicked();
+                    });
+                }
                 Dialog::Reset(path) => {
                     let outer = GamePath(path.outer().to_owned());
                     ui.label(format!(
                         "Discard all changes your mod made to {}? This cannot be undone.",
-                        outer.name()
+                        path.name()
                     ));
                     ui.horizontal(|ui| {
                         if ui.button("Reset").clicked() {
                             keep = false;
-                            match self.need_workspace().and_then(|w| w.reset(path)) {
+                            let reset = |w: Arc<Workspace>| w.reset(path).or_else(|e| w.delete_own(path).map_err(|_| e));
+                            match self.need_workspace().and_then(reset) {
                                 Ok(()) => {
                                     let inside = |s: &Source| {
-                                        matches!(s, Source::Game(p) if p.outer() == outer.0)
+                                        matches!(s, Source::Game(p) if p.outer() == outer.0
+                                            && (p == path || p.0.starts_with(&format!("{path}//"))))
                                     };
                                     let ids: Vec<u64> = self
                                         .documents
@@ -1659,6 +2008,19 @@ impl TabViewer for Viewer<'_> {
         match tab {
             Tab::Project => "Mod".into(),
             Tab::Easy => "Easy mode".into(),
+            Tab::Workshop => "Workshop".into(),
+            Tab::Values => if self.bench.forms.is_modified() {
+                "Values *"
+            } else {
+                "Values"
+            }
+            .into(),
+            Tab::Map => if self.bench.map.is_modified() {
+                "Map *"
+            } else {
+                "Map"
+            }
+            .into(),
             Tab::Game => "Game files".into(),
             Tab::Search => "Search".into(),
             Tab::Output => "Output".into(),
@@ -1667,10 +2029,39 @@ impl TabViewer for Viewer<'_> {
             Tab::Document(id) => match self.bench.documents.get(id) {
                 Some(d) => {
                     let mark = if d.is_modified() { " *" } else { "" };
-                    format!("{}{mark}", d.source.name()).into()
+                    let pin = if self.bench.pinned.contains(id) {
+                        "• "
+                    } else {
+                        ""
+                    };
+                    let text = RichText::new(format!("{pin}{}{mark}", d.source.name()));
+                    // schräg heißt: nur angeschaut, die nächste datei nimmt den platz
+                    match self.bench.stays(*id) || d.is_modified() {
+                        true => text.into(),
+                        false => text.italics().into(),
+                    }
                 }
                 None => "".into(),
             },
+        }
+    }
+
+    fn context_menu(&mut self, ui: &mut Ui, tab: &mut Tab, _: NodePath) {
+        let Tab::Document(id) = tab else { return };
+        let bench = &mut *self.bench;
+        let pinned = bench.pinned.contains(id);
+        if ui.button(if pinned { "Unpin" } else { "Pin" }).clicked() {
+            if pinned {
+                bench.pinned.remove(id);
+            } else {
+                bench.pinned.insert(*id);
+            }
+        }
+        if ui.button("Close all others").clicked() {
+            let others = bench.documents.iter().filter(|(other, d)| {
+                *other != id && !bench.pinned.contains(other) && !d.is_modified()
+            });
+            self.closing.extend(others.map(|(other, _)| *other));
         }
     }
 
@@ -1700,6 +2091,36 @@ impl TabViewer for Viewer<'_> {
                     unsaved,
                     &mut bench.commands,
                 );
+            }
+            Tab::Workshop => {
+                let unsaved = bench.is_modified();
+                let outcome = bench.workshop.ui(
+                    ui,
+                    self.shared,
+                    bench.project.as_ref(),
+                    bench.workspace.as_ref(),
+                    unsaved,
+                );
+                if outcome.is_some() {
+                    bench.outcome = outcome;
+                }
+            }
+            Tab::Values => {
+                if bench.forms.ui(ui, self.shared, bench.workspace.as_ref()) {
+                    bench.game.refresh();
+                    bench.stale = true;
+                }
+            }
+            Tab::Map => {
+                bench.map.is_live = bench.testing.is_live();
+                bench.map.link = bench.testing.link();
+                if let Some(place) = bench.map.teleport.take() {
+                    bench.testing.wish(Wish::Teleport(place));
+                }
+                if bench.map.ui(ui, bench.workspace.as_ref()) {
+                    bench.game.refresh();
+                    bench.stale = true;
+                }
             }
             Tab::Game => bench.game.ui(
                 ui,
@@ -1754,6 +2175,13 @@ impl TabViewer for Viewer<'_> {
                     });
                 }
                 document.ui(ui);
+                let link = document.editor_mut().and_then(|e| e.clicked_link.take());
+                if let Some((path, line)) = link {
+                    let source = Source::Game(GamePath(path));
+                    let target = line.map(|l| (l.saturating_sub(1), 0));
+                    bench.commands.push(Command::Open(source, target));
+                    ui.ctx().request_repaint();
+                }
                 if reload {
                     let ctx = ui.ctx().clone();
                     bench.reload(&ctx, self.shared, *id);

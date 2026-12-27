@@ -76,7 +76,7 @@ impl Doc {
         out
     }
 
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         match &self.kind {
             Kind::Scalar { .. } => false,
             Kind::List(v) => v.is_empty(),

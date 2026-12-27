@@ -27,6 +27,29 @@ pub enum Node {
     Hash64(Vec<(u64, Node)>),
 }
 
+impl Node {
+    pub fn get(&self, name: &str) -> Option<&Node> {
+        let Node::Map(items) = self else {
+            return None;
+        };
+        items.iter().find(|(k, _)| k == name).map(|(_, v)| v)
+    }
+
+    pub fn get_mut(&mut self, name: &str) -> Option<&mut Node> {
+        let Node::Map(items) = self else {
+            return None;
+        };
+        items.iter_mut().find(|(k, _)| k == name).map(|(_, v)| v)
+    }
+
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Node::String(s) => Some(s),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Byml {
     pub big: bool,

@@ -5,10 +5,10 @@ use crate::{
     tree::{Fields, Node},
 };
 
-const TYPES: [&str; 6] = ["int", "bool", "float", "string", "vec3", "ptr"];
-const VALUE_SIZE: [usize; 6] = [12, 12, 12, 12, 20, 12];
-const INPUT_SIZE: [usize; 6] = [16, 16, 16, 16, 24, 20];
-const OUTPUT_SIZE: [usize; 6] = [4, 4, 4, 4, 4, 8];
+pub const TYPES: [&str; 6] = ["int", "bool", "float", "string", "vec3", "ptr"];
+pub const VALUE_SIZE: [usize; 6] = [12, 12, 12, 12, 20, 12];
+pub const INPUT_SIZE: [usize; 6] = [16, 16, 16, 16, 24, 20];
+pub const OUTPUT_SIZE: [usize; 6] = [4, 4, 4, 4, 4, 8];
 
 pub struct Pool<'a> {
     pub r: Reader<'a>,
@@ -58,7 +58,7 @@ pub fn variables(pool: &Pool<'_>, at: usize, entry: usize) -> Result<Node> {
     Ok(out.done())
 }
 
-fn node_type(id: u16) -> String {
+pub fn node_type(id: u16) -> String {
     let name = match id {
         0 => "UserDefined",
         1 => "S32Selector",

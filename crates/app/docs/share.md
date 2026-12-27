@@ -19,7 +19,12 @@ You need a Switch with custom firmware (Atmosphère) and an FTP program running 
 
 ## Give it to other people
 
-Build the mod, then choose **Mod**, **Export as ZIP …**. The ZIP has the right folders inside, so others only have to unpack it to their SD card.
+Build the mod, then choose **Mod**, **Export as ZIP** and who it's for:
+
+| Choice | What they do with it |
+| For the console | unpack it to the SD card |
+| For emulators | unpack it into the mod folder |
+| For TKMM | open it with the mod manager TKMM, it merges several mods |
 
 Please think of this:
 
