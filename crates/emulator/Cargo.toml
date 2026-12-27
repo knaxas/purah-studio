@@ -1,0 +1,15 @@
+[package]
+name = "emulator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+project = { path = "../project" }
+toolchain = { path = "../toolchain" }
+
+[dev-dependencies]
+build = { path = "../build" }
+tempfile.workspace = true

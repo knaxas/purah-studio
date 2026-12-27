@@ -1,0 +1,51 @@
+# name = anzeige, code = zeile 3 in romfs\System\RegionLangMask.txt
+# eine eigene versions.toml im einstellungsordner ersetzt diese liste
+
+[[version]]
+name = "1.0.0"
+code = "100"
+build_id = "082CE09B06E33A123CB1E2770F5F9147709033DB"
+symbols = "lotuskit_TOTK_100.tsv"
+
+[[version]]
+name = "1.1.0"
+code = "110"
+build_id = "D5AD6AC71EF53E3E52417C1B81DBC9B4142AA3B3"
+symbols = "lotuskit_TOTK_110.tsv"
+
+[[version]]
+name = "1.1.1"
+code = "111"
+symbols = "lotuskit_TOTK_111.tsv"
+
+[[version]]
+name = "1.1.2"
+code = "112"
+symbols = "lotuskit_TOTK_112.tsv"
+
+[[version]]
+name = "1.2.0"
+code = "120"
+symbols = "lotuskit_TOTK_120.tsv"
+
+[[version]]
+name = "1.2.1"
+code = "121"
+build_id = "9B4E43650501A4D4489B4BBFDB740F26AF3CF850"
+symbols = "lotuskit_TOTK_121.tsv"
+
+[[version]]
+name = "1.4.0"
+code = "140"
+
+[[version]]
+name = "1.4.1"
+code = "141"
+
+[[version]]
+name = "1.4.2"
+code = "142"
+
+[[version]]
+name = "1.4.3"
+code = "143"

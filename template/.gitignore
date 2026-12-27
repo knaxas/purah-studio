@@ -1,0 +1,8 @@
+dist/
+code/build/
+code/deploy/
+code/*.elf
+code/*.nso
+code/*.npdm
+code/*.map
+__pycache__/

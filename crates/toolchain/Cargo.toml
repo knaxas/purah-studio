@@ -1,0 +1,18 @@
+[package]
+name = "toolchain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+project = { path = "../project" }
+serde.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+serde_json.workspace = true
+sha2 = "0.11.3"
+tempfile.workspace = true
+ureq = { version = "3.6.0", default-features = false, features = ["native-tls"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }

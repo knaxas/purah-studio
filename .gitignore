@@ -1,0 +1,27 @@
+# Build output
+/target/
+*.pdb
+
+# Your own config if you start the editor from here
+/settings.toml
+.env
+
+# Never commit game files or keys
+*.nsp
+*.xci
+*.nca
+*.nso
+*.keys
+/dumps/
+romfs/
+exefs/
+
+# Editors and operating systems
+.vscode/
+.idea/
+.zed/
+*.swp
+*~
+Thumbs.db
+desktop.ini
+.DS_Store

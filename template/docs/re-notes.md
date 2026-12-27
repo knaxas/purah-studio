@@ -1,0 +1,70 @@
+# Reverse-engineering notes (TotK 1.0.0)
+
+Main NSO build id `082CE09B06E33A123CB1E2770F5F9147709033DB`. All addresses are module offsets.
+Image base in Ghidra is 0.
+
+## Sources
+- [aquacluck/totk-lotuskit](https://github.com/aquacluck/totk-lotuskit) (GPL-2.0): symbol table
+  `syms/exking/**` (TOTK_100 column) and struct layouts `src/program/structs/*`.
+- Checked again in Ghidra.
+
+## Finding things
+- AI node `getName` functions return the node name; their vtables are found through the
+  `R_AARCH64_RELATIVE` relocations (Ghidra did not create references
+  to these strings).
+
+## Symbols used
+| Offset | Symbol | Verified |
+|---|---|---|
+| `0x00ae20dc` | `engine::framework::Framework::procDraw_` | function entry (`b +4` stub) |
+| `0x009dcda4` | `engine::framework::Framework::procCalc_` | function entry |
+| `0x00a5fdf8` | `engine::actor::ActorMgr::requestCreateActorAsync` | function entry |
+| `0x0069a18c` | `engine::actor::ActorBase::forceSetMatrix` | decompiled |
+| `0x007f13c0` | `engine::actor::ActorBase::setPositionAndRotationDirect` | decompiled |
+| `0x00674ddc` | `engine::actor::BaseProc::requestDelete(proc, reason)` (from `OneShotGenericDeleteThisActor`) | decompiled |
+| `0x046479e0` | `engine::actor::ActorMgr::sInstance` (data) | from lotuskit |
+| `0x04663f08` | `engine::scene::SceneModule::sInstance` (data) | from lotuskit |
+
+## Layouts
+- TotK's `sead::SafeString` has **no vtable**: it is a plain `const char*` (8 bytes).
+- `ActorBase` (1.0.0): `mActorName` 0x210, `mComponents` (PtrArray) 0x218 (`mPtrs` at 0x220),
+  `mPosition` **0x2AC**, `mRotation` (Matrix33f, row major) **0x2B8**, `mScale` 0x2DC.
+  `setPositionAndRotationDirect` writes 0x2AC..0x2D8; `forceSetMatrix` writes the next transform
+  at 0x2E8 (pos) / 0x2F4.. (rot).
+- `BaseProcMgr::CreateArg` is 0x98 bytes, `bb::InitInfo<32>` is 0x1918 bytes.
+- Resident actor lookup (Player, PlayerCamera, ...): `SceneModule -> +0x1e8 scene -> +0x58 components ->
+  [13] ResidentActorMgr`, `+0x20 count`, `+0x28 links` (stride 0x70), `link+0x8 -> linkData`, `linkData+0x40 -> actor`.
+
+## Input
+- `sead::NinJoyNpadDevice::calc` `0x029b442c`: per npad id (9 slots, stride `0xE98`) the last
+  16 `nn::hid` states at `+0x58` (state[0] newest, 0x28 bytes each: sampling, buttons, sticks, attr).
+
+## Debug drawing (approach from lotuskit, checked on 1.0.0)
+| Offset | What | Verified |
+|---|---|---|
+| `0x008111a8` | inline: `x19` = sead::Heap* during boot | from lotuskit |
+| `0x00ea5118` | inline: `bl agl::init_debug_drawers` (`0x00ea6834`), `x1` = create arg | disassembly |
+| `0x00857f28` | inline: `bics wzr, w9(=0x28), w8`; `x21` = Layer | disassembly |
+| `0x00858998` | `agl::lyr::Layer::drawDebugInfo_(layer, RenderInfo&)` | decompiled |
+- Layer: `mRenderFlags` u16 at 0x88 (bit 13), name `const char*` at 0xE0 (FixedSafeString<256>).
+- RenderInfo: viewport 0x48, draw context 0x58 (drawDebugInfo_ itself builds a TextWriter from these).
+- sead::TextWriter: 0x80 bytes, ctor `0x0108ed1c`, dtor `0x029bc880`, setupGraphics `0x0184c778`,
+  setCursorFromTopLeft `0x0108ecd8`, printf `0x0184c9e0`; mScale 0x30, mColor 0x38.
+- sead::PrimitiveDrawer: `+0x08` model Mtx34*, `+0x10` camera Mtx34*, `+0x18` projection Mtx44*,
+  `+0x20` DrawContext*; begin `0x021f74f8`, end `0x021f7520`, drawQuad(c0,c1) `0x021f7608`
+  (unit quad), backend via GOT `0x04566488`. `0x021f7540` is the game's own 2D rect helper.
+- `agl::init_debug_drawers` loads `Lib/sead/primitive_renderer/primitive_drawer_nvn_shader.bin` and
+  `Lib/sead/nvn_font/{nvn_font_shader.bin, nvn_font.ntx, nvn_font_shader_jis1_mipmap.bin,
+  nvn_font_jis1_mipmap.xtx, nvn_font_jis1_tbl.bin}`. Retail TotK romfs does **not** contain them;
+  a missing file = null deref (crash at boot, PC 0x214d16c). They go into `romfs/Lib/sead`.
+  `draw.cpp` checks for them while building and stays off if one is missing.
+
+## Events / pause
+- `engine::event::EventMgr::sInstance` `0x0464a988` (lotuskit). `0x00f202a8(mgr, bool strict)` = event playing:
+  `mgr+0x58 != null` (strict additionally asks the current event). Many systems return early on it (e.g. `0x01bd8880`).
+- `engine::module::PauseMgr` (`*0x04664058`): requestPause `0x01092294` / releasePause `0x00f56800` (by request hash,
+  entries 0x20 bytes: `+8` hash, `+0xc..+0x18` 128-bit target mask, `+0x1c` counter); query "target paused" `0x008d3980(hash)`.
+
+## Pitfalls
+- No function-local `static` with a non-trivial init: it needs `__cxa_guard`, which hangs here.
+  Use namespace-scope `constinit` globals (`-fno-threadsafe-statics` is set in `code/config.mk`).

@@ -1,0 +1,561 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+use eframe::egui::{Context, Key, TextEdit, Ui};
+use formats::{edit::Codec, text::Doc, zs};
+use project::{GamePath, Workspace, write_atomic};
+
+use crate::{
+    editor::{CodeEditor, Language},
+    hex::HexView,
+    media_view::MediaView,
+    shared::{BAD, WARNING},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    File(PathBuf),
+    Game(GamePath),
+    /// Nur zum Anschauen, zum Beispiel ein Vergleich
+    Note(String),
+}
+
+impl Source {
+    pub fn name(&self) -> String {
+        match self {
+            Self::File(path) => path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            Self::Game(path) => path.name().to_owned(),
+            Self::Note(name) => name.clone(),
+        }
+    }
+
+    pub fn full(&self) -> String {
+        match self {
+            Self::File(path) => path.display().to_string(),
+            Self::Game(path) => path.to_string(),
+            Self::Note(name) => name.clone(),
+        }
+    }
+}
+
+/// Ergebnis des Ladens im Hintergrund
+pub struct Loaded {
+    pub content: Content,
+    pub read_only: Option<String>,
+    /// Wörterbuch einer komprimierten Datei außerhalb des Spiels
+    compression: Option<u32>,
+    pub disk_time: Option<SystemTime>,
+}
+
+pub enum Content {
+    Text(String, Option<Codec>),
+    Bytes(Vec<u8>),
+    Media(Box<MediaView>),
+}
+
+fn disk_time(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+pub fn load(source: &Source, workspace: Option<&Workspace>) -> Result<Loaded, String> {
+    let mut loaded = Loaded {
+        content: Content::Bytes(Vec::new()),
+        read_only: None,
+        compression: None,
+        disk_time: None,
+    };
+    let data = match source {
+        Source::File(path) => {
+            loaded.disk_time = disk_time(path);
+            let data =
+                fs::read(path).map_err(|e| format!("{} cannot be opened: {e}", path.display()))?;
+            if zs::is_compressed(&data) {
+                let id = zs::dictionary_id(&data).map_err(|e| e.to_string())?;
+                loaded.compression = Some(id);
+                let own = zs::Dictionaries::default();
+                let dictionaries = workspace.map_or(&own, |w| &w.dictionaries);
+                dictionaries.decompress(&data).map_err(|e| e.to_string())?
+            } else {
+                data
+            }
+        }
+        Source::Game(path) => {
+            let workspace = workspace.ok_or("No game version is set up.")?;
+            if workspace.overlay.is_none() {
+                loaded.read_only = Some("Open a mod to make changes.".into());
+            }
+            workspace.read(path)?
+        }
+        Source::Note(_) => return Err("This view cannot be reloaded.".into()),
+    };
+    loaded.content = match Codec::open(&data) {
+        Some(Ok((codec, text))) => {
+            if let Err(e) = codec.check(&text) {
+                loaded.read_only = Some(format!("Read only: {e}"));
+            }
+            Content::Text(text, Some(codec))
+        }
+        Some(Err(e)) => {
+            loaded.read_only = Some(format!("The file could not be read: {e}"));
+            Content::Bytes(data)
+        }
+        None => other(data, &mut loaded.read_only),
+    };
+    Ok(loaded)
+}
+
+fn other(data: Vec<u8>, read_only: &mut Option<String>) -> Content {
+    let data = match MediaView::new(data.clone()) {
+        Some(Ok(view)) => return Content::Media(Box::new(view)),
+        Some(Err((e, data))) => {
+            *read_only = Some(format!("The file could not be read: {e}"));
+            data
+        }
+        None => data,
+    };
+    match String::from_utf8(data) {
+        Ok(text) if !text.contains('\0') => Content::Text(text, None),
+        Ok(text) => Content::Bytes(text.into_bytes()),
+        Err(e) => Content::Bytes(e.into_bytes()),
+    }
+}
+
+pub enum View {
+    Text {
+        editor: Box<CodeEditor>,
+        codec: Option<std::sync::Arc<Codec>>,
+        tree: Option<(u64, Result<Doc, String>)>,
+    },
+    Hex(HexView),
+    Media(Box<MediaView>),
+}
+
+#[derive(Default)]
+pub struct Find {
+    pub is_open: bool,
+    pub focus: bool,
+    query: String,
+    replacement: String,
+    match_case: bool,
+    searched: Option<(u64, String, bool)>,
+}
+
+pub struct Document {
+    pub source: Source,
+    pub view: View,
+    pub read_only: Option<String>,
+    compression: Option<u32>,
+    pub disk_time: Option<SystemTime>,
+    pub changed_on_disk: bool,
+    pub error: Option<String>,
+    pub find: Find,
+}
+
+/// Alles, was zum Speichern im Hintergrund nötig ist
+pub struct SaveWork {
+    source: Source,
+    content: SaveContent,
+    compression: Option<u32>,
+    pub revision: u64,
+}
+
+enum SaveContent {
+    Text(String, Option<std::sync::Arc<Codec>>),
+    Bytes(Vec<u8>),
+    Shared(std::sync::Arc<Vec<u8>>),
+}
+
+impl SaveWork {
+    pub fn run(self, workspace: Option<&Workspace>) -> Result<Option<SystemTime>, String> {
+        let data = match self.content {
+            SaveContent::Text(text, None) => text.into_bytes(),
+            SaveContent::Text(text, Some(codec)) => {
+                codec.encode(&text).map_err(|e| e.to_string())?
+            }
+            SaveContent::Bytes(data) => data,
+            SaveContent::Shared(data) => data.to_vec(),
+        };
+        match &self.source {
+            Source::Game(path) => {
+                let workspace = workspace.ok_or("No game version is set up.")?;
+                workspace.write(path, data)?;
+                Ok(None)
+            }
+            Source::File(path) => {
+                let data = match self.compression {
+                    None => data,
+                    Some(id) => {
+                        let own = zs::Dictionaries::default();
+                        let dictionaries = workspace.map_or(&own, |w| &w.dictionaries);
+                        dictionaries
+                            .compress(&data, id)
+                            .map_err(|e| e.to_string())?
+                    }
+                };
+                write_atomic(path, &data).map_err(|e| format!("{}: {e}", path.display()))?;
+                Ok(disk_time(path))
+            }
+            Source::Note(_) => Err("This view cannot be saved.".into()),
+        }
+    }
+}
+
+fn language(source: &Source, codec: bool) -> Language {
+    if codec {
+        return Language::Yaml;
+    }
+    let name = source.name().to_lowercase();
+    let extension = name.rsplit('.').next().unwrap_or_default();
+    match extension {
+        "c" | "h" | "cpp" | "hpp" | "cc" | "hh" | "cxx" | "inc" => Language::Cpp,
+        "yml" | "yaml" | "json" => Language::Yaml,
+        _ => Language::Plain,
+    }
+}
+
+impl Document {
+    pub fn new(ctx: &Context, source: Source, loaded: Loaded) -> Self {
+        let mut view = match loaded.content {
+            Content::Text(text, codec) => View::Text {
+                editor: Box::new(CodeEditor::new(
+                    ctx,
+                    &text,
+                    language(&source, codec.is_some()),
+                )),
+                codec: codec.map(std::sync::Arc::new),
+                tree: None,
+            },
+            Content::Bytes(data) => View::Hex(HexView::new(data)),
+            Content::Media(media) => View::Media(media),
+        };
+        let locked = loaded.read_only.is_some();
+        match &mut view {
+            View::Text { editor, .. } => editor.read_only = locked,
+            View::Hex(hex) => hex.read_only = locked,
+            View::Media(media) => media.read_only = locked,
+        }
+        Self {
+            source,
+            view,
+            read_only: loaded.read_only,
+            compression: loaded.compression,
+            disk_time: loaded.disk_time,
+            changed_on_disk: false,
+            error: None,
+            find: Find::default(),
+        }
+    }
+
+    pub fn note(ctx: &Context, title: &str, text: &str) -> Self {
+        let content = Content::Text(text.to_owned(), None);
+        let mut document = Self::new(
+            ctx,
+            Source::Note(title.to_owned()),
+            Loaded {
+                content,
+                read_only: Some(String::new()),
+                compression: None,
+                disk_time: None,
+            },
+        );
+        document.read_only = None;
+        document
+    }
+
+    pub fn editor(&self) -> Option<&CodeEditor> {
+        match &self.view {
+            View::Text { editor, .. } => Some(editor),
+            _ => None,
+        }
+    }
+
+    pub fn editor_mut(&mut self) -> Option<&mut CodeEditor> {
+        match &mut self.view {
+            View::Text { editor, .. } => Some(editor),
+            _ => None,
+        }
+    }
+
+    pub fn is_modified(&self) -> bool {
+        match &self.view {
+            View::Text { editor, .. } => editor.buffer.is_modified(),
+            View::Hex(hex) => hex.is_modified(),
+            View::Media(media) => media.is_modified(),
+        }
+    }
+
+    pub fn is_busy(&self) -> bool {
+        matches!(&self.view, View::Media(media) if media.is_busy())
+    }
+
+    pub fn revision(&self) -> u64 {
+        match &self.view {
+            View::Text { editor, .. } => editor.buffer.revision(),
+            View::Hex(hex) => hex.revision(),
+            View::Media(media) => media.revision(),
+        }
+    }
+
+    pub fn mark_saved(&mut self, revision: u64) {
+        match &mut self.view {
+            View::Text { editor, .. } => editor.buffer.mark_saved(revision),
+            View::Hex(hex) => hex.mark_saved(revision),
+            View::Media(media) => media.mark_saved(revision),
+        }
+    }
+
+    pub fn save_work(&self) -> SaveWork {
+        SaveWork {
+            source: self.source.clone(),
+            content: match &self.view {
+                View::Text { editor, codec, .. } => {
+                    SaveContent::Text(editor.buffer.rope().to_string(), codec.clone())
+                }
+                View::Hex(hex) => SaveContent::Bytes(hex.data.clone()),
+                View::Media(media) => SaveContent::Shared(media.data().clone()),
+            },
+            compression: self.compression,
+            revision: self.revision(),
+        }
+    }
+
+    /// Inhalt für die Wiederherstellung, wenn es kein Text ist
+    pub fn bytes(&self) -> Option<Vec<u8>> {
+        match &self.view {
+            View::Text { .. } => None,
+            View::Hex(hex) => Some(hex.data.clone()),
+            View::Media(media) => Some(media.data().to_vec()),
+        }
+    }
+
+    pub fn restore_bytes(&mut self, data: Vec<u8>) {
+        if let View::Media(media) = &mut self.view
+            && media.change(data.clone()).is_ok()
+        {
+            return;
+        }
+        let mut hex = HexView::new(data);
+        hex.read_only = self.read_only.is_some();
+        hex.mark_unsaved();
+        self.view = View::Hex(hex);
+    }
+
+    pub fn check_disk(&mut self) {
+        if let Source::File(path) = &self.source {
+            let now = disk_time(path);
+            self.changed_on_disk = now.is_some() && now != self.disk_time;
+        }
+    }
+
+    pub fn status(&self) -> String {
+        match &self.view {
+            View::Text { editor, codec, .. } => {
+                let (line, column) = editor.buffer.position(editor.buffer.selection().head);
+                let format = codec.as_ref().map_or("Text", |c| c.name());
+                format!(
+                    "Line {}, column {}   {} lines   {format}",
+                    line + 1,
+                    column + 1,
+                    editor.buffer.rope().len_lines()
+                )
+            }
+            View::Hex(hex) => format!("{}   {}", hex.status(), formats::edit::describe(&hex.data)),
+            View::Media(media) => media.status(),
+        }
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui) {
+        if let Some(reason) = self.read_only.as_ref().filter(|r| !r.is_empty()) {
+            ui.colored_label(WARNING, reason);
+        }
+        if let Some(error) = &self.error {
+            ui.colored_label(BAD, format!("Not saved: {error}"));
+        }
+        self.find_bar(ui);
+        match &mut self.view {
+            View::Hex(hex) => hex.ui(ui),
+            View::Media(media) => media.ui(ui),
+            View::Text {
+                editor,
+                codec,
+                tree,
+            } => {
+                if codec.is_some() {
+                    let mut show = tree.is_some();
+                    if ui.checkbox(&mut show, "Tree view").changed() {
+                        *tree = show.then(|| (u64::MAX, Err(String::new())));
+                    }
+                }
+                if let Some((revision, doc)) = tree {
+                    if *revision != editor.buffer.revision() {
+                        *revision = editor.buffer.revision();
+                        let text = editor.buffer.rope().to_string();
+                        *doc = Doc::parse(&text).map_err(|e| e.to_string());
+                    }
+                    let mut target = None;
+                    eframe::egui::Panel::left("baum")
+                        .resizable(true)
+                        .default_size(300.0)
+                        .show(ui, |ui| {
+                            eframe::egui::ScrollArea::both()
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| match doc {
+                                    Ok(doc) => show_doc(ui, "Content", doc, &mut target),
+                                    Err(e) => _ = ui.colored_label(BAD, e.as_str()),
+                                });
+                        });
+                    if let Some(line) = target {
+                        editor.go_to(line, 0);
+                    }
+                }
+                let response = editor.ui(ui);
+                if ui.memory(|m| m.focused().is_none()) {
+                    response.request_focus();
+                }
+            }
+        }
+    }
+
+    fn find_bar(&mut self, ui: &mut Ui) {
+        let read_only = self.read_only.is_some();
+        let View::Text { editor, .. } = &mut self.view else {
+            return;
+        };
+        let find = &mut self.find;
+        if !find.is_open {
+            editor.matches.clear();
+            find.searched = None;
+            return;
+        }
+        let (mut next, mut previous, mut one, mut all) = (false, false, false, false);
+        ui.horizontal_wrapped(|ui| {
+            let edit = TextEdit::singleline(&mut find.query)
+                .desired_width(200.0)
+                .hint_text("Find");
+            let field = ui.add(edit);
+            if std::mem::take(&mut find.focus) {
+                field.request_focus();
+            }
+            if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                next = !ui.input(|i| i.modifiers.shift);
+                previous = !next;
+                field.request_focus();
+            }
+            previous |= ui.button("Previous").on_hover_text("Shift+F3").clicked();
+            next |= ui.button("Next").on_hover_text("F3").clicked();
+            ui.checkbox(&mut find.match_case, "Aa")
+                .on_hover_text("Match case");
+            ui.label(format!("{} matches", editor.matches.len()));
+            if !read_only && !editor.read_only {
+                ui.add(
+                    TextEdit::singleline(&mut find.replacement)
+                        .desired_width(200.0)
+                        .hint_text("Replace with"),
+                );
+                one = ui.button("Replace").clicked();
+                all = ui.button("Replace all").clicked();
+            }
+            if ui.button("Close").clicked() {
+                find.is_open = false;
+            }
+        });
+        next |= ui.input_mut(|i| i.consume_key(Default::default(), Key::F3));
+        previous |= ui.input_mut(|i| i.consume_key(eframe::egui::Modifiers::SHIFT, Key::F3));
+        let state = (
+            editor.buffer.revision(),
+            find.query.clone(),
+            find.match_case,
+        );
+        if find.searched.as_ref() != Some(&state) {
+            editor.matches = editor.buffer.find(&find.query, find.match_case);
+            find.searched = Some(state);
+        }
+        let selected = editor.buffer.selection().range();
+        if one && editor.matches.contains(&selected) {
+            editor.buffer.replace(selected.clone(), &find.replacement);
+            editor.matches = editor.buffer.find(&find.query, find.match_case);
+            next = true;
+        } else {
+            next |= one;
+        }
+        if all {
+            let ranges = editor.matches.clone();
+            editor.buffer.replace_ranges(&ranges, &find.replacement);
+        }
+        let selected = editor.buffer.selection().range();
+        let target = if next {
+            let after = editor.matches.iter().find(|m| m.start >= selected.end);
+            after.or(editor.matches.first())
+        } else if previous {
+            let before = editor
+                .matches
+                .iter()
+                .rev()
+                .find(|m| m.end <= selected.start);
+            before.or(editor.matches.last())
+        } else {
+            None
+        };
+        if let Some(range) = target.cloned() {
+            editor.select(range);
+        }
+    }
+}
+
+fn show_doc(ui: &mut Ui, name: &str, doc: &Doc, target: &mut Option<usize>) {
+    use formats::text::Kind;
+    let children: Vec<(String, &Doc)> = match &doc.kind {
+        Kind::Scalar { text, .. } => {
+            let tag = doc
+                .tag
+                .as_ref()
+                .map_or(String::new(), |t| format!(" ({t})"));
+            if ui.link(format!("{name}: {text}{tag}")).clicked() {
+                *target = Some(doc.line.saturating_sub(1));
+            }
+            return;
+        }
+        Kind::Map(items) => items.iter().map(|(k, d)| (k.clone(), d)).collect(),
+        Kind::List(items) => items
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (label(i, d), d))
+            .collect(),
+    };
+    let header = eframe::egui::CollapsingHeader::new(format!("{name}  [{}]", children.len()))
+        .id_salt((name, doc.line))
+        .default_open(name == "Content")
+        .show(ui, |ui| {
+            // mehr will eh keiner durchklicken, und egui baut sonst jede zeile jedes mal neu
+            for (name, child) in children.iter().take(1000) {
+                show_doc(ui, name, child, target);
+            }
+            if children.len() > 1000 {
+                ui.weak(format!("… and {} more, see text", children.len() - 1000));
+            }
+        });
+    if header.header_response.double_clicked() {
+        *target = Some(doc.line.saturating_sub(1));
+    }
+}
+
+/// Bei Listen von Objekten hilft ein Name mehr als die Nummer.
+fn label(index: usize, doc: &Doc) -> String {
+    for key in ["Name", "name", "Gyaml", "__RowId", "Hash"] {
+        if let Some(Doc {
+            kind: formats::text::Kind::Scalar { text, .. },
+            ..
+        }) = doc.get(key)
+        {
+            return format!("{index}: {text}");
+        }
+    }
+    index.to_string()
+}

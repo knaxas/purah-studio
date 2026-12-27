@@ -1,0 +1,27 @@
+mod app;
+mod code;
+mod debugger;
+mod demos;
+mod docs;
+mod document;
+mod easy_page;
+pub mod editor;
+mod folders;
+mod game_demos;
+mod hex;
+mod jobs;
+mod knowledge;
+mod media_view;
+mod panels;
+mod play;
+mod recovery;
+mod reference;
+mod settings_page;
+mod shared;
+mod testing;
+mod tools_page;
+mod tree;
+mod wizard;
+mod workbench;
+
+pub use app::App;

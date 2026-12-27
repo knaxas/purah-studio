@@ -1,0 +1,55 @@
+# reihenfolge hier = reihenfolge beim installieren, das jdk muss vor ghidra stehen
+# eine eigene tools.toml im einstellungsordner ersetzt diese liste
+
+[[tool]]
+id = "devkitpro"
+name = "devkitPro"
+purpose = "Build C++ mods (ExeFS)"
+source = { kind = "github", repo = "devkitPro/installer", prefix = "devkitProUpdater", suffix = ".exe" }
+hint = "Choose “Switch Development” in the installer and keep the default folder."
+
+[[tool]]
+id = "clangd"
+name = "clangd"
+purpose = "C++ completion and error display"
+source = { kind = "winget", package = "LLVM.clangd" }
+
+[[tool]]
+id = "jdk"
+name = "Java (JDK)"
+purpose = "Required for Ghidra"
+min_version = "25"
+source = { kind = "winget", package = "EclipseAdoptium.Temurin.25.JDK" }
+
+[[tool]]
+id = "ghidra"
+name = "Ghidra"
+purpose = "Analyze game code"
+source = { kind = "github", repo = "NationalSecurityAgency/ghidra", prefix = "ghidra_", suffix = ".zip" }
+
+[[tool]]
+id = "python"
+name = "Python"
+purpose = "Python tools of the mod projects"
+min_version = "3.10"
+packages = ["zstandard", "lz4", "numpy", "pillow", "astc-encoder-py", "fonttools"]
+source = { kind = "winget", package = "Python.Python.3.14" }
+
+[[tool]]
+id = "git"
+name = "Git"
+purpose = "Version control"
+optional = true
+source = { kind = "winget", package = "Git.Git" }
+
+[[tool]]
+id = "ryujinx"
+name = "Ryujinx"
+purpose = "Test mods"
+optional = true
+
+[[tool]]
+id = "eden"
+name = "Eden"
+purpose = "Test mods"
+optional = true

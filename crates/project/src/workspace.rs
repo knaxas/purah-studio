@@ -1,0 +1,346 @@
+use std::{
+    collections::BTreeMap,
+    fmt, fs, io,
+    path::{Path, PathBuf},
+};
+
+use formats::{
+    restbl::Restbl,
+    sarc::Sarc,
+    zs::{self, Dictionaries},
+};
+
+use crate::write_atomic;
+
+/// Datei im Spiel, `//` trennt Archive: `Pack/Actor/Player.pack.zs//Component/X.bgyml`
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct GamePath(pub String);
+
+impl GamePath {
+    pub fn outer(&self) -> &str {
+        self.0.split("//").next().unwrap_or_default()
+    }
+
+    pub fn name(&self) -> &str {
+        self.0.rsplit('/').next().unwrap_or_default()
+    }
+
+    pub fn join(&self, inner: &str) -> Self {
+        Self(format!("{}//{inner}", self.0))
+    }
+
+    fn is_safe(&self) -> bool {
+        let outer = self.outer();
+        !outer.is_empty()
+            && !outer.contains([':', '\\'])
+            && outer
+                .split('/')
+                .all(|p| !p.is_empty() && p != "." && p != "..")
+    }
+}
+
+impl fmt::Display for GamePath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub path: GamePath,
+    pub is_container: bool,
+    pub modified: bool,
+}
+
+type Result<T> = std::result::Result<T, String>;
+
+/// Spieldateien, darüber die geänderten Dateien des Mods. Geschrieben wird nur in den Mod.
+pub struct Workspace {
+    pub dump: PathBuf,
+    pub overlay: Option<PathBuf>,
+    pub dictionaries: Dictionaries,
+}
+
+impl Workspace {
+    pub fn open(dump: &Path, overlay: Option<PathBuf>) -> Result<Self> {
+        Ok(Self {
+            dictionaries: Dictionaries::from_romfs(dump).map_err(|e| e.to_string())?,
+            dump: dump.to_owned(),
+            overlay,
+        })
+    }
+
+    fn overlay_path(&self, outer: &str) -> Option<PathBuf> {
+        Some(self.overlay.as_ref()?.join(outer))
+    }
+
+    pub fn is_modified(&self, path: &GamePath) -> bool {
+        self.overlay_path(path.outer()).is_some_and(|p| p.exists())
+    }
+
+    fn load(&self, outer: &str, original: bool) -> Result<Vec<u8>> {
+        let own = self
+            .overlay_path(outer)
+            .filter(|p| !original && p.is_file());
+        let path = own.unwrap_or_else(|| self.dump.join(outer));
+        fs::read(&path).map_err(|e| format!("{} cannot be read: {e}", path.display()))
+    }
+
+    pub fn read(&self, path: &GamePath) -> Result<Vec<u8>> {
+        self.read_from(path, false)
+    }
+
+    pub fn read_original(&self, path: &GamePath) -> Result<Vec<u8>> {
+        self.read_from(path, true)
+    }
+
+    /// Entpackt Kompression und Archive, das Ergebnis ist die reine Datei.
+    fn read_from(&self, path: &GamePath, original: bool) -> Result<Vec<u8>> {
+        if !path.is_safe() {
+            return Err(format!("Invalid path: {path}"));
+        }
+        let mut parts = path.0.split("//");
+        let mut data = self.unpack(self.load(parts.next().unwrap_or_default(), original)?)?;
+        for part in parts {
+            let sarc = Sarc::parse(&data).map_err(|e| e.to_string())?;
+            let file = sarc.files.into_iter().find(|f| f.name == part);
+            let file = file.ok_or_else(|| format!("{part} is not in the archive"))?;
+            data = self.unpack(file.data)?;
+        }
+        Ok(data)
+    }
+
+    fn unpack(&self, data: Vec<u8>) -> Result<Vec<u8>> {
+        if zs::is_compressed(&data) {
+            return self
+                .dictionaries
+                .decompress(&data)
+                .map_err(|e| e.to_string());
+        }
+        Ok(data)
+    }
+
+    pub fn write(&self, path: &GamePath, data: Vec<u8>) -> Result<()> {
+        self.change(path, Some(data))
+    }
+
+    /// Löscht eine Datei aus einem Archiv. Ganze Spieldateien kann ein Mod nur ersetzen.
+    pub fn remove(&self, path: &GamePath) -> Result<()> {
+        if !path.0.contains("//") {
+            return Err("Only files in archives can be deleted.".into());
+        }
+        self.change(path, None)
+    }
+
+    fn change(&self, path: &GamePath, data: Option<Vec<u8>>) -> Result<()> {
+        let Some(target) = self.overlay_path(path.outer()) else {
+            return Err("Open a mod first to save. The dump is never changed.".into());
+        };
+        if !path.is_safe() {
+            return Err(format!("Invalid path: {path}"));
+        }
+        let parts: Vec<&str> = path.0.split("//").collect();
+        let old = self.load(parts[0], false).ok();
+        let packed = self.replace(old, parts[0], &parts[1..], data)?;
+        let parent = target.parent().unwrap_or(&target);
+        fs::create_dir_all(parent)
+            .and_then(|()| write_atomic(&target, &packed))
+            .map_err(|e| format!("{} cannot be written: {e}", target.display()))
+    }
+
+    fn replace(
+        &self,
+        old: Option<Vec<u8>>,
+        name: &str,
+        inner: &[&str],
+        data: Option<Vec<u8>>,
+    ) -> Result<Vec<u8>> {
+        let error = |e: formats::Error| e.to_string();
+        let id = match &old {
+            Some(old) if zs::is_compressed(old) => Some(zs::dictionary_id(old).map_err(error)?),
+            Some(_) => None,
+            None if name.ends_with(".zs") => Some(default_dictionary(name)),
+            None => None,
+        };
+        let raw = match inner.split_first() {
+            None => data.unwrap_or_default(),
+            Some((part, rest)) => {
+                let old = old.ok_or_else(|| format!("{name} does not exist"))?;
+                let mut sarc = Sarc::parse(&self.unpack(old)?).map_err(error)?;
+                if rest.is_empty() && data.is_none() {
+                    if !sarc.remove(part) {
+                        return Err(format!("{part} is not in the archive"));
+                    }
+                } else {
+                    let old = sarc.get(part).map(|f| f.data.clone());
+                    let new = self.replace(old, part, rest, data)?;
+                    sarc.set(part, new);
+                }
+                sarc.write().map_err(error)?
+            }
+        };
+        match id {
+            Some(id) => self.dictionaries.compress(&raw, id).map_err(error),
+            None => Ok(raw),
+        }
+    }
+
+    /// Verwirft die Änderungen an einer ganzen Datei.
+    pub fn reset(&self, path: &GamePath) -> Result<()> {
+        match self.overlay_path(path.outer()) {
+            Some(own) if path.is_safe() && own.is_file() => {
+                if !self.dump.join(path.outer()).is_file() {
+                    return Err("This file is not in the game, it only belongs to the mod.".into());
+                }
+                fs::remove_file(own).map_err(|e| e.to_string())
+            }
+            _ => Err("This file is not changed.".into()),
+        }
+    }
+
+    pub fn list(&self, folder: &str) -> Result<Vec<Entry>> {
+        let mut found: BTreeMap<String, (bool, bool)> = BTreeMap::new();
+        let mut roots = vec![(self.dump.join(folder), false)];
+        roots.extend(self.overlay_path(folder).map(|p| (p, true)));
+        for (dir, modified) in roots {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let slot = found.entry(name).or_default();
+                *slot = (is_dir, slot.1 || modified);
+            }
+        }
+        let prefix = if folder.is_empty() {
+            String::new()
+        } else {
+            format!("{folder}/")
+        };
+        let mut out: Vec<Entry> = found
+            .into_iter()
+            .map(|(name, (is_container, modified))| Entry {
+                path: GamePath(format!("{prefix}{name}")),
+                is_container,
+                modified,
+            })
+            .collect();
+        out.sort_by_key(|e| !e.is_container);
+        Ok(out)
+    }
+
+    pub fn list_archive(&self, path: &GamePath) -> Result<Vec<GamePath>> {
+        let sarc = Sarc::parse(&self.read(path)?).map_err(|e| e.to_string())?;
+        let mut names: Vec<_> = sarc.files.iter().map(|f| path.join(&f.name)).collect();
+        names.sort();
+        Ok(names)
+    }
+
+    /// Trägt größere Dateien in die Größentabelle des Mods ein. Einträge werden nur erhöht:
+    /// zu groß kostet etwas Speicher, zu klein lässt das Spiel abstürzen.
+    pub fn update_sizes(&self) -> Result<Vec<String>> {
+        let Some(overlay) = &self.overlay else {
+            return Ok(Vec::new());
+        };
+        let folder = "System/Resource";
+        let table = fs::read_dir(self.dump.join(folder))
+            .map_err(|e| format!("The size table is missing in the dump: {e}"))?
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .find(|n| n.ends_with(".rsizetable.zs"))
+            .ok_or("The size table is missing in the dump")?;
+        let table = GamePath(format!("{folder}/{table}"));
+        let mut restbl = Restbl::parse(&self.read(&table)?).map_err(|e| e.to_string())?;
+        let mut changed = Vec::new();
+        for name in index(overlay).map_err(|e| e.to_string())? {
+            if name == table.0 || name.ends_with(".rsizetable.zs") {
+                continue;
+            }
+            let path = GamePath(name);
+            let new = self.read(&path)?;
+            let old = self.read_original(&path).ok();
+            self.compare_sizes(
+                path.0.as_str(),
+                &new,
+                old.as_deref(),
+                &mut restbl,
+                &mut changed,
+            );
+        }
+        if !changed.is_empty() {
+            self.write(&table, restbl.write().map_err(|e| e.to_string())?)?;
+        }
+        Ok(changed)
+    }
+
+    fn compare_sizes(
+        &self,
+        name: &str,
+        new: &[u8],
+        old: Option<&[u8]>,
+        restbl: &mut Restbl,
+        changed: &mut Vec<String>,
+    ) {
+        if old == Some(new) {
+            return;
+        }
+        let key = name.strip_suffix(".zs").unwrap_or(name);
+        let entry = restbl.get(key);
+        let grown = new.len().saturating_sub(old.map_or(0, <[u8]>::len));
+        // genaue größe kennt nur das spiel, also zuwachs mal 4 plus luft
+        let needed = match entry {
+            Some(size) if old.is_some() && grown == 0 => size as usize,
+            Some(size) if old.is_some() => size as usize + grown * 4 + 0x400,
+            _ => new.len() * 4 + 0x2000,
+        };
+        let needed = u32::try_from(needed.next_multiple_of(8)).unwrap_or(u32::MAX);
+        if entry.is_some_and(|size| needed > size) || (entry.is_none() && old.is_none()) {
+            restbl.set(key, needed);
+            changed.push(format!("{key}: {} → {needed} bytes", entry.unwrap_or(0)));
+        }
+        let Ok(sarc) = Sarc::parse(new) else { return };
+        let before = old.and_then(|o| Sarc::parse(o).ok());
+        for file in &sarc.files {
+            let old = before
+                .as_ref()
+                .and_then(|s| s.get(&file.name))
+                .and_then(|f| self.unpack(f.data.clone()).ok());
+            if let Ok(new) = self.unpack(file.data.clone()) {
+                self.compare_sizes(&file.name, &new, old.as_deref(), restbl, changed);
+            }
+        }
+    }
+}
+
+fn default_dictionary(name: &str) -> u32 {
+    if name.ends_with(".pack.zs") {
+        3
+    } else if name.ends_with(".bcett.byml.zs") {
+        2
+    } else {
+        1
+    }
+}
+
+/// Alle Dateien unter einem Ordner, relativ und mit `/`
+pub fn index(root: &Path) -> io::Result<Vec<String>> {
+    fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) -> io::Result<()> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
+            if entry.file_type()?.is_dir() {
+                walk(&entry.path(), &format!("{name}/"), out)?;
+            } else {
+                out.push(name);
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    if root.is_dir() {
+        walk(root, "", &mut out)?;
+    }
+    out.sort_unstable();
+    Ok(out)
+}
