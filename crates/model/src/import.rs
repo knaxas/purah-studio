@@ -20,6 +20,8 @@ pub struct Mesh {
     /// Knochenname und Gewicht
     pub weights: Option<Vec<Vec<(String, f32)>>>,
     pub triangles: Vec<u32>,
+    /// Einfachere Dreiecke für die Ferne, nach der ersten Stufe. Leer heißt überall gleich.
+    pub levels: Vec<Vec<u32>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -76,11 +78,19 @@ impl Model {
                 Some(mesh) => {
                     report.replaced.push(shape.name.clone());
                     let buffers = self.encode(shape, mesh, &mut notes)?;
-                    let list = Triangles {
+                    let wide = mesh.points.len() > 0xffff;
+                    let mut list = Triangles {
                         indices: mesh.triangles.clone(),
-                        wide: mesh.points.len() > 0xffff,
+                        wide,
                     };
-                    for lod in &shape.lods {
+                    for (level, lod) in shape.lods.iter().enumerate() {
+                        let next = level.checked_sub(1).and_then(|l| mesh.levels.get(l));
+                        if let Some(next) = next.filter(|n| **n != list.indices) {
+                            let indices = next.clone();
+                            let old = std::mem::replace(&mut list, Triangles { indices, wide });
+                            index_size += old.size().next_multiple_of(8);
+                            lists.push(old);
+                        }
                         set_u32(&mut body, lod.at + 0x20, index_size);
                         set_u32(&mut body, lod.at + 0x28, if list.wide { 2 } else { 1 });
                         set_u32(&mut body, lod.at + 0x2c, list.indices.len());
@@ -130,10 +140,12 @@ impl Model {
     ) -> Result<Vec<Vec<u8>>> {
         let name = &shape.name;
         let count = mesh.points.len();
-        if mesh.triangles.is_empty() || !mesh.triangles.len().is_multiple_of(3) {
+        let whole = |list: &Vec<u32>| !list.is_empty() && list.len().is_multiple_of(3);
+        if !whole(&mesh.triangles) || !mesh.levels.iter().all(whole) {
             return fail(format!("“{name}” has no triangles"));
         }
-        if mesh.triangles.iter().any(|&i| i as usize >= count) {
+        let mut all = mesh.triangles.iter().chain(mesh.levels.iter().flatten());
+        if all.any(|&i| i as usize >= count) {
             return fail(format!("“{name}” points to vertices that do not exist"));
         }
         if count >= 1 << 21 {
@@ -370,13 +382,12 @@ impl Model {
                 );
             }
         }
-        for i in 0..shape.lods.len() {
-            for (k, value) in [middle[0], middle[1], middle[2], radius]
-                .into_iter()
-                .enumerate()
-            {
-                set_u32(body, circles + i * 16 + k * 4, value.to_bits() as usize);
-            }
+        // kugel gibts nur eine, egal wie viele stufen. direkt dahinter steht schon die dreiecksanzahl
+        for (k, value) in [middle[0], middle[1], middle[2], radius]
+            .into_iter()
+            .enumerate()
+        {
+            set_u32(body, circles + k * 4, value.to_bits() as usize);
         }
         Ok(())
     }
@@ -391,7 +402,7 @@ pub(crate) fn maps_of(shape: &Shape) -> impl Iterator<Item = &Attribute> {
     shape.attributes.iter().filter(is_map)
 }
 
-/// Gerundete Gewichte müssen zusammen genau 1 ergeben, sonst zerrt es die Haut auseinander.
+/// Zusammen müssen die gerundeten Gewichte genau 1 sein, sonst zerrt es die Haut auseinander.
 fn even_out(list: &mut [(usize, f32)], shape: &Shape) {
     let sum: f32 = list.iter().map(|w| w.1).sum();
     let exact = shape
@@ -471,7 +482,7 @@ fn nearest(old: &[Vec3], new: &[Vec3]) -> Vec<usize> {
     new.iter().map(find).collect()
 }
 
-fn smooth_normals(points: &[Vec3], triangles: &[u32]) -> Vec<Vec3> {
+pub(crate) fn smooth_normals(points: &[Vec3], triangles: &[u32]) -> Vec<Vec3> {
     let mut out = vec![[0.0; 3]; points.len()];
     for corner in triangles.as_chunks::<3>().0 {
         let [a, b, c] = [0, 1, 2].map(|k| points[corner[k] as usize]);

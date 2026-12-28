@@ -1,12 +1,15 @@
-//! Formate, bei denen nur einzelne Werte ersetzt werden. Der Rest der Datei bleibt Byte für Byte
-//! wie im Original, auch Teile, deren Bedeutung keiner kennt.
+//! Formate, wo ich nur einzelne Werte austausche. Der Rest der Datei bleibt Byte für Byte
+//! wie im Original, auch das Zeug, von dem keiner weiß, was es macht.
 use std::{collections::BTreeSet, rc::Rc};
 
 use crate::{
     Error, Result, ainb, asb, baev, bfres,
     bytes::Reader,
-    cai, evfl, fcpx, flyt, havok, invalid, save,
+    cai, effect, evfl,
+    extra::{self, Extra},
+    fcpx, flyt, havok, havok_edit, invalid, links, save,
     text::{Doc, Kind, parse_f32, parse_hex, parse_int, write_f32, write_hex},
+    world::{self, World},
 };
 
 #[derive(Clone, Debug)]
@@ -14,7 +17,7 @@ pub enum Slot {
     U32,
     S32,
     F32,
-    /// Wert für „wahr“, der ist je nach Format anders
+    /// Was als „wahr“ zählt, das ist je nach Format anders
     Bool(u32),
     Text,
     /// Ganze Zahl mit so vielen Bytes und ob sie negativ sein kann
@@ -173,7 +176,12 @@ impl Node {
         }
     }
 
-    fn doc(&self) -> Doc {
+    /// Fehler, wenn in `doc` irgendwas anders ist
+    pub(crate) fn same(&self, doc: &Doc) -> Result<()> {
+        self.changes(doc, &mut Vec::new())
+    }
+
+    pub(crate) fn doc(&self) -> Doc {
         match self {
             Self::Leaf(doc, _) => doc.clone(),
             Self::Map(items) => Doc::new(Kind::Map(
@@ -272,6 +280,9 @@ pub enum TreeKind {
     Cai,
     Star,
     Save,
+    World(World),
+    Extra(Extra),
+    Effect,
 }
 
 pub struct TreeFile {
@@ -294,7 +305,11 @@ impl TreeFile {
             [4, 3, 2, 1, ..] if save::is_save(data) => TreeKind::Save,
             b"FRES    " => TreeKind::Bfres,
             b"Phive\0\x01\0" | b"Phive\0\x02\0" => TreeKind::Phive,
-            _ => return None,
+            b"VFXB    " => TreeKind::Effect,
+            _ => match Extra::detect(data) {
+                Some(kind) => TreeKind::Extra(kind),
+                None => TreeKind::World(World::detect(data)?),
+            },
         };
         // BFFH ist nur eine hülle, drin kann auch physikzeug stecken
         if kind == TreeKind::Baev && !baev::is_baev(data) {
@@ -306,12 +321,20 @@ impl TreeFile {
         })
     }
 
+    pub(crate) fn data(&self) -> &[u8] {
+        &self.data
+    }
+
     pub fn has_mesh(&self) -> bool {
         memchr::memmem::find(&self.data, b"hknpMeshShape\0").is_some()
     }
 
     pub fn is_editable(&self) -> bool {
-        self.kind != TreeKind::Bfres
+        match self.kind {
+            TreeKind::Bfres => false,
+            TreeKind::Extra(kind) => kind.is_editable(),
+            _ => true,
+        }
     }
 
     fn read(&self) -> Result<Node> {
@@ -326,13 +349,46 @@ impl TreeFile {
         self.with(&mut Doc::parse(text)?, true)
     }
 
-    fn with(&self, doc: &mut Doc, may_reshape: bool) -> Result<Vec<u8>> {
+    pub(crate) fn with(&self, doc: &mut Doc, may_reshape: bool) -> Result<Vec<u8>> {
         // die sind so klein, da wird einfach alles neu geschrieben
         match self.kind {
             TreeKind::Fcpx => return fcpx::build(&self.data, doc),
             TreeKind::Cai => return cai::build(&self.data, doc),
             TreeKind::Star => return cai::build_names(&self.data, doc),
+            TreeKind::World(kind) => {
+                if let Some(new) = world::build(kind, &self.data, doc) {
+                    return new;
+                }
+            }
+            TreeKind::Extra(kind) => {
+                if let Some(new) = extra::build(kind, &self.data, doc) {
+                    return new;
+                }
+            }
             _ => {}
+        }
+        if self.kind == TreeKind::Phive && may_reshape && havok_edit::can_grow(&self.data) {
+            let data = havok_edit::reshape(&self.data, doc)?;
+            let kind = self.kind;
+            return Self { kind, data }.with(doc, false);
+        }
+        if self.kind == TreeKind::Phive && may_reshape && links::is_scene(&self.data) {
+            let data = links::with_objects(&self.data, doc.get("Objects"))?;
+            let new = Self {
+                kind: self.kind,
+                data,
+            };
+            if new.data != self.data {
+                let node = new.read()?;
+                havok::move_places(&node, doc);
+                if let (Node::Map(items), Kind::Map(all)) = (&node, &mut doc.kind)
+                    && let Some((_, list)) = items.iter().find(|i| i.0 == "Objects")
+                    && let Some((_, doc)) = all.iter_mut().find(|i| i.0 == "Objects")
+                {
+                    *doc = list.doc();
+                }
+            }
+            return new.with(doc, false);
         }
         let node = self.read()?;
         let mut changes = Vec::new();
@@ -471,7 +527,10 @@ impl TreeFile {
                         | TreeKind::Fcpx
                         | TreeKind::Cai
                         | TreeKind::Star
-                        | TreeKind::Save => {
+                        | TreeKind::Save
+                        | TreeKind::World(_)
+                        | TreeKind::Extra(_)
+                        | TreeKind::Effect => {
                             return doc.error("This text cannot change here");
                         }
                         TreeKind::Ainb | TreeKind::Asb => add_pool_text(&mut data, at, text)?,
@@ -502,6 +561,9 @@ fn read(kind: TreeKind, data: &[u8]) -> Result<Node> {
         TreeKind::Cai => cai::read(data),
         TreeKind::Star => cai::read_names(data),
         TreeKind::Save => save::read(data),
+        TreeKind::World(kind) => world::read(kind, data),
+        TreeKind::Extra(kind) => extra::read(kind, data),
+        TreeKind::Effect => effect::read(data),
     }
 }
 

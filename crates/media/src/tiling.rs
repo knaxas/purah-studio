@@ -1,4 +1,4 @@
-/// Anordnung der Blöcke im Grafikspeicher (Block Linear, Kacheln von 64 Byte mal 8 Zeilen)
+/// Wie die Switch ihre Bilder im Speicher verwürfelt (Block Linear, Kacheln mit 64 Byte mal 8 Zeilen)
 #[derive(Clone, Copy, Debug)]
 pub struct Tiling {
     pub row: usize,

@@ -1,6 +1,7 @@
 //! Alles, was auf der Karte steht: die `.bcett.byml`-Dateien aus `Banc`
 use std::{
     collections::{HashMap, HashSet},
+    sync::atomic::{AtomicU64, Ordering},
     thread,
 };
 
@@ -10,7 +11,12 @@ use formats::{
     text::Doc,
 };
 
-use crate::{GamePath, Workspace};
+use model::math;
+
+use crate::{
+    GamePath, Workspace,
+    connect::{self, Pose, connect},
+};
 
 type Result<T, E = String> = std::result::Result<T, E>;
 
@@ -20,6 +26,10 @@ pub struct MapFile {
     pub path: GamePath,
     byml: Byml,
     pub changed: bool,
+    /// Bei zusammengefassten Objekten das Ganze, zu dem diese Teile gehören
+    pub parent: Option<Id>,
+    /// Nach jeder Änderung eine neue Nummer, die sonst keine Datei hat
+    pub stamp: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -37,6 +47,8 @@ pub struct Item {
     pub scale: Vec3,
     /// Ziel und Art der Verknüpfung
     pub links: Vec<(u64, String)>,
+    /// Datei mit den Teilen, wenn es nur eine Sammlung ist
+    pub merged: Option<GamePath>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,11 +83,15 @@ pub struct Map {
     pub revision: u64,
     /// Neue Objekte und ihr Vorbild, für den Spielstand
     copies: Vec<(u64, u64)>,
+    /// Um beim Kopieren die Teile nachzulesen
+    workspace: Option<Workspace>,
+    /// Zusammengefasstes Objekt und die Datei mit seinen Teilen
+    parts: HashMap<Id, usize>,
 }
 
 const GROUPS: [&str; 3] = ["AiGroups", "SimultaneousGroups", "FarDeleteGroups"];
 
-fn number(node: Option<&Node>) -> Option<u64> {
+pub(crate) fn number(node: Option<&Node>) -> Option<u64> {
     match node? {
         Node::U64(v) => Some(*v),
         Node::S64(v) => Some(*v as u64),
@@ -85,7 +101,7 @@ fn number(node: Option<&Node>) -> Option<u64> {
     }
 }
 
-fn vector(node: Option<&Node>) -> Option<Vec3> {
+pub(crate) fn vector(node: Option<&Node>) -> Option<Vec3> {
     let Node::Array(parts) = node? else {
         return None;
     };
@@ -119,8 +135,75 @@ fn set(node: &mut Node, name: &str, value: Option<Node>) {
     }
 }
 
+fn item(id: Id, actor: &Node, whole: Option<&Pose>) -> Item {
+    let links = match actor.get("Links") {
+        Some(Node::Array(links)) => links
+            .iter()
+            .filter_map(|l| {
+                let name = l.get("Name").and_then(Node::text).unwrap_or_default();
+                Some((number(l.get("Dst"))?, name.to_owned()))
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let mut item = Item {
+        id,
+        name: actor
+            .get("Gyaml")
+            .and_then(Node::text)
+            .unwrap_or("?")
+            .to_owned(),
+        position: vector(actor.get("Translate")).unwrap_or_default(),
+        rotation: vector(actor.get("Rotate")).unwrap_or_default(),
+        scale: vector(actor.get("Scale")).unwrap_or([1.0; 3]),
+        links,
+        merged: connect::merged(actor),
+    };
+    if let Some(whole) = whole {
+        let pose = whole.with(&Pose::of(actor));
+        item.position = pose.position;
+        item.rotation = euler(&pose);
+        item.scale = pose.scale;
+    }
+    item
+}
+
+fn euler(pose: &Pose) -> Vec3 {
+    math::to_euler(pose.rotation)
+}
+
+/// Schreibt die Lage in den Eintrag, Nullen und Einsen lässt das Spiel weg.
+fn put_pose(actor: &mut Node, position: Vec3, rotation: Vec3, scale: Vec3) {
+    let old = vector(actor.get("Translate")).unwrap_or_default();
+    let turned = vector(actor.get("Rotate")).unwrap_or_default();
+    let sized = vector(actor.get("Scale")).unwrap_or([1.0; 3]);
+    if position != old {
+        set(actor, "Translate", Some(vector_node(position)));
+        move_physics(actor, std::array::from_fn(|k| position[k] - old[k]));
+    }
+    if rotation != turned {
+        let some = (rotation != [0.0; 3]).then(|| vector_node(rotation));
+        set(actor, "Rotate", some);
+    }
+    if scale != sized {
+        let some = (scale != [1.0; 3]).then(|| vector_node(scale));
+        set(actor, "Scale", some);
+    }
+}
+
 fn text(e: impl std::fmt::Display) -> String {
     e.to_string()
+}
+
+fn points_to(actor: &Node, gone: &HashSet<u64>) -> bool {
+    let lists = ["Links", "Rails"].map(|name| actor.get(name));
+    lists.into_iter().flatten().any(|list| {
+        let Node::Array(links) = list else {
+            return false;
+        };
+        let mut ends = links.iter().filter_map(|l| number(l.get("Dst")));
+        ends.any(|dst| gone.contains(&dst))
+    })
 }
 
 fn drop_links(actor: &mut Node, gone: &HashSet<u64>) -> bool {
@@ -165,6 +248,11 @@ fn drop_members(node: &mut Node, gone: &HashSet<u64>) -> bool {
     changed
 }
 
+fn stamp() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 impl MapFile {
     fn list(&self, name: &str) -> &[Node] {
         match self.byml.root.get(name) {
@@ -183,6 +271,7 @@ impl MapFile {
     }
 
     fn apply(&mut self, place: Place, value: Option<Node>, present: bool) {
+        self.stamp = stamp();
         let (name, index) = match place {
             Place::Actor(index) => ("Actors", index),
             Place::Rail(index) => ("Rails", index),
@@ -213,6 +302,20 @@ pub fn files(names: impl IntoIterator<Item = String>) -> Vec<String> {
     out
 }
 
+/// `G-5` steht für einen Kilometer im Quadrat.
+pub fn section(x: f32, z: f32) -> Option<String> {
+    let column = ((x + 5000.0) / 1000.0).floor();
+    let row = ((z + 4000.0) / 1000.0).floor();
+    if !(0.0..10.0).contains(&column) || !(0.0..8.0).contains(&row) {
+        return None;
+    }
+    Some(format!(
+        "{}-{}",
+        (b'A' + column as u8) as char,
+        row as u8 + 1
+    ))
+}
+
 impl Map {
     /// Lädt weitere Dateien dazu.
     pub fn open(&mut self, workspace: &Workspace, paths: &[GamePath]) -> Result<()> {
@@ -225,6 +328,8 @@ impl Map {
                 path: path.clone(),
                 byml: workspace.read_byml(path)?,
                 changed: false,
+                parent: None,
+                stamp: stamp(),
             })
         };
         let found: Vec<Result<MapFile>> = thread::scope(|scope| {
@@ -242,8 +347,54 @@ impl Map {
         for file in found {
             self.files.push(file?);
         }
+        self.workspace = Some(workspace.clone());
         self.revision += 1;
         Ok(())
+    }
+
+    /// Öffnet die Teile von einem zusammengefassten Objekt, damit man sie einzeln ändern kann.
+    pub fn open_parts(&mut self, whole: Id) -> Option<usize> {
+        if let Some(index) = self.parts_of(whole) {
+            return Some(index);
+        }
+        let path = connect::merged(self.actor(whole)?.1)?;
+        let byml = self.workspace.as_ref()?.read_byml(&path).ok()?;
+        self.insert_parts(whole, path, byml)
+    }
+
+    /// Wo die Teile von einem zusammengefassten Objekt stehen, wenn sie schon offen sind
+    pub fn parts_of(&self, whole: Id) -> Option<usize> {
+        self.parts.get(&whole).copied()
+    }
+
+    /// Wie `open_parts`, nur dass die Datei schon woanders gelesen wurde
+    pub fn insert_parts(&mut self, whole: Id, path: GamePath, byml: Byml) -> Option<usize> {
+        if let Some(index) = self.parts_of(whole) {
+            return Some(index);
+        }
+        self.actor(whole)?;
+        self.push_parts(MapFile {
+            path,
+            byml,
+            changed: false,
+            parent: Some(whole),
+            stamp: stamp(),
+        });
+        self.revision += 1;
+        Some(self.files.len() - 1)
+    }
+
+    fn push_parts(&mut self, file: MapFile) {
+        if let Some(whole) = file.parent {
+            self.parts.insert(whole, self.files.len());
+        }
+        self.files.push(file);
+    }
+
+    /// Lage vom Ganzen, wenn in der Datei nur Teile stehen
+    fn whole(&self, file: usize) -> Option<Pose> {
+        let parent = self.files.get(file)?.parent?;
+        Some(Pose::of(self.actor(parent)?.1))
     }
 
     /// Nur wenn nichts geändert ist, sonst passt das Rückgängigmachen nicht mehr.
@@ -251,7 +402,9 @@ impl Map {
         if self.is_changed() {
             return false;
         }
-        self.files.retain(|f| keep(&f.path));
+        // die teile zeigen auf nummern, die danach nicht mehr stimmen
+        self.files.retain(|f| f.parent.is_none() && keep(&f.path));
+        self.parts.clear();
         self.undo.clear();
         self.redo.clear();
         self.copies.clear();
@@ -264,37 +417,31 @@ impl Map {
     }
 
     pub fn items(&self) -> Vec<Item> {
-        let mut out = Vec::new();
-        for (index, file) in self.files.iter().enumerate() {
-            for actor in file.list("Actors") {
-                let Some(hash) = number(actor.get("Hash")) else {
-                    continue;
-                };
-                let links = match actor.get("Links") {
-                    Some(Node::Array(links)) => links
-                        .iter()
-                        .filter_map(|l| {
-                            let name = l.get("Name").and_then(Node::text).unwrap_or_default();
-                            Some((number(l.get("Dst"))?, name.to_owned()))
-                        })
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                out.push(Item {
-                    id: Id { file: index, hash },
-                    name: actor
-                        .get("Gyaml")
-                        .and_then(Node::text)
-                        .unwrap_or("?")
-                        .to_owned(),
-                    position: vector(actor.get("Translate")).unwrap_or_default(),
-                    rotation: vector(actor.get("Rotate")).unwrap_or_default(),
-                    scale: vector(actor.get("Scale")).unwrap_or([1.0; 3]),
-                    links,
-                });
-            }
+        (0..self.files.len())
+            .flat_map(|i| self.items_in(i))
+            .collect()
+    }
+
+    /// Alles aus einer Datei. Teile stehen schon da, wo sie auf der Karte wirklich sind.
+    pub fn items_in(&self, index: usize) -> Vec<Item> {
+        let Some(file) = self.files.get(index) else {
+            return Vec::new();
+        };
+        let whole = self.whole(index);
+        if file.parent.is_some() && whole.is_none() {
+            return Vec::new();
         }
-        out
+        let actors = file.list("Actors").iter();
+        actors
+            .filter_map(|actor| {
+                let hash = number(actor.get("Hash"))?;
+                Some(item(Id { file: index, hash }, actor, whole.as_ref()))
+            })
+            .collect()
+    }
+
+    pub fn item(&self, id: Id) -> Option<Item> {
+        Some(item(id, self.actor(id)?.1, self.whole(id.file).as_ref()))
     }
 
     pub fn rails(&self) -> Vec<Rail> {
@@ -332,7 +479,7 @@ impl Map {
         Some((index, &file.list("Actors")[index]))
     }
 
-    /// Führt aus und merkt sich, wie es vorher war.
+    /// Macht es und merkt sich, wie es vorher war.
     fn commit(&mut self, changes: Vec<Change>) {
         if changes.is_empty() {
             return;
@@ -375,14 +522,14 @@ impl Map {
         true
     }
 
-    fn edit(&mut self, ids: &[Id], change: impl Fn(&mut Node)) {
+    fn edit(&mut self, ids: &[Id], change: impl Fn(&mut Node, Option<&Pose>)) {
         let mut changes = Vec::new();
         for id in ids {
             let Some((index, actor)) = self.actor(*id) else {
                 continue;
             };
             let mut after = actor.clone();
-            change(&mut after);
+            change(&mut after, self.whole(id.file).as_ref());
             if after != *actor {
                 changes.push(Change {
                     file: id.file,
@@ -395,33 +542,112 @@ impl Map {
         self.commit(changes);
     }
 
+    /// Eine Extraangabe vom Objekt, zum Beispiel was in der Truhe liegt
+    pub fn dynamic(&self, id: Id, name: &str) -> Option<&str> {
+        self.actor(id)?.1.get("Dynamic")?.get(name)?.text()
+    }
+
+    /// Leer heißt, die Angabe kommt weg.
+    pub fn set_dynamic(&mut self, id: Id, values: &[(&str, &str)]) {
+        self.edit(&[id], |actor, _| {
+            let mut all = match actor.get("Dynamic") {
+                Some(all @ Node::Map(_)) => all.clone(),
+                _ => Node::Map(Vec::new()),
+            };
+            for (name, value) in values {
+                let new = (!value.is_empty()).then(|| Node::String((*value).into()));
+                set(&mut all, name, new);
+            }
+            let is_empty = matches!(&all, Node::Map(all) if all.is_empty());
+            set(actor, "Dynamic", (!is_empty).then_some(all));
+        });
+    }
+
     pub fn move_by(&mut self, ids: &[Id], way: Vec3) {
-        self.edit(ids, |actor| {
-            let old = vector(actor.get("Translate")).unwrap_or_default();
-            let new = std::array::from_fn(|k| old[k] + way[k]);
+        // ist das ganze auch ausgewählt, ziehen die teile schon von allein mit
+        let alone = |id: &&Id| {
+            let parent = self.files.get(id.file).and_then(|f| f.parent);
+            parent.is_none_or(|p| !ids.contains(&p))
+        };
+        let ids: Vec<Id> = ids.iter().filter(alone).copied().collect();
+        self.edit(&ids, |actor, whole| {
+            let own = Pose::of(actor);
+            let new = match whole {
+                None => std::array::from_fn(|k| own.position[k] + way[k]),
+                Some(whole) => {
+                    let mut world = whole.with(&own);
+                    world.position = std::array::from_fn(|k| world.position[k] + way[k]);
+                    whole.from_here(&world).position
+                }
+            };
             set(actor, "Translate", Some(vector_node(new)));
-            move_physics(actor, way);
+            move_physics(actor, std::array::from_fn(|k| new[k] - own.position[k]));
         });
     }
 
     pub fn place(&mut self, id: Id, position: Vec3, rotation: Vec3, scale: Vec3) {
-        self.edit(&[id], |actor| {
-            let old = vector(actor.get("Translate")).unwrap_or_default();
-            let turned = vector(actor.get("Rotate")).unwrap_or_default();
-            let sized = vector(actor.get("Scale")).unwrap_or([1.0; 3]);
-            if position != old {
-                set(actor, "Translate", Some(vector_node(position)));
-                move_physics(actor, std::array::from_fn(|k| position[k] - old[k]));
+        self.place_all(&[(id, position, rotation, scale)]);
+    }
+
+    /// Mehrere auf einmal, das ist dann auch nur ein Schritt beim Rückgängigmachen.
+    pub fn place_all(&mut self, all: &[(Id, Vec3, Vec3, Vec3)]) {
+        let mut changes = Vec::new();
+        for (id, position, rotation, scale) in all {
+            let Some((index, actor)) = self.actor(*id) else {
+                continue;
+            };
+            let mut after = actor.clone();
+            match self.whole(id.file) {
+                None => put_pose(&mut after, *position, *rotation, *scale),
+                Some(whole) => {
+                    let own = whole.from_here(&Pose {
+                        position: *position,
+                        rotation: math::from_euler(*rotation),
+                        scale: *scale,
+                    });
+                    put_pose(&mut after, own.position, euler(&own), own.scale);
+                }
             }
-            if rotation != turned {
-                let some = (rotation != [0.0; 3]).then(|| vector_node(rotation));
-                set(actor, "Rotate", some);
+            if after != *actor {
+                changes.push(Change {
+                    file: id.file,
+                    place: Place::Actor(index),
+                    before: Some(actor.clone()),
+                    after: Some(after),
+                });
             }
-            if scale != sized {
-                let some = (scale != [1.0; 3]).then(|| vector_node(scale));
-                set(actor, "Scale", some);
+        }
+        self.commit(changes);
+    }
+
+    /// Große Objekte haben oft ein grobes Modell für die Ferne. Das steht extra auf der Karte und
+    /// muss immer mit.
+    pub fn with_far(&self, ids: &[Id]) -> Vec<Id> {
+        let mut out = ids.to_vec();
+        let wanted: Vec<(String, Vec3)> = ids
+            .iter()
+            .filter_map(|id| self.item(*id))
+            .map(|i| (format!("{}_Far", i.name), i.position))
+            .collect();
+        for (index, file) in self.files.iter().enumerate() {
+            for actor in file.list("Actors") {
+                let name = actor.get("Gyaml").and_then(Node::text);
+                let Some(name) = name.filter(|n| n.ends_with("_Far")) else {
+                    continue;
+                };
+                let at = vector(actor.get("Translate")).unwrap_or_default();
+                let near = |p: &Vec3| math::distance(*p, at) < 0.05;
+                if wanted.iter().any(|(n, p)| n == name && near(p))
+                    && let Some(hash) = number(actor.get("Hash"))
+                {
+                    let id = Id { file: index, hash };
+                    if !out.contains(&id) {
+                        out.push(id);
+                    }
+                }
             }
-        });
+        }
+        out
     }
 
     /// Kopiert Objekte samt den Verknüpfungen untereinander. Liefert die neuen.
@@ -440,28 +666,79 @@ impl Map {
             };
             let mut actor = actor.clone();
             rename(&mut actor, &new);
+            let hash = new[&id.hash];
+            let mut file = id.file;
+            if let (Some(whole), Some(parent)) = (self.whole(file), self.files[file].parent) {
+                // ein einzelnes teil steht als kopie für sich allein auf der karte
+                let pose = whole.with(&Pose::of(&actor));
+                put_pose(&mut actor, pose.position, euler(&pose), pose.scale);
+                let own = Node::Map(vec![("ID".into(), Node::U64(hash))]);
+                let own = Node::Map(vec![("Placement".into(), own)]);
+                set(&mut actor, "Phive", Some(own));
+                set(&mut actor, "SRTHash", Some(Node::U32(hash as u32)));
+                file = parent.file;
+            }
+            if let Some(path) = connect::merged(&actor) {
+                let Some(own) = self.copy_parts(*id, &path, Id { file, hash }) else {
+                    continue;
+                };
+                let at = actor.get_mut("Dynamic");
+                if let Some(at) = at.and_then(|d| d.get_mut("BancPath")) {
+                    *at = Node::String(own.path.0.trim_end_matches(".zs").into());
+                }
+                self.push_parts(own);
+            }
             let old = vector(actor.get("Translate")).unwrap_or_default();
             let position = std::array::from_fn(|k| old[k] + way[k]);
             set(&mut actor, "Translate", Some(vector_node(position)));
             move_physics(&mut actor, way);
-            let count = self.files[id.file].count();
-            let end = ends.entry(id.file).or_insert(count);
+            let count = self.files[file].count();
+            let end = ends.entry(file).or_insert(count);
             changes.push(Change {
-                file: id.file,
+                file,
                 place: Place::Actor(*end),
                 before: None,
                 after: Some(actor),
             });
             *end += 1;
-            let hash = new[&id.hash];
             self.copies.push((id.hash, hash));
-            out.push(Id {
-                file: id.file,
-                hash,
-            });
+            out.push(Id { file, hash });
         }
         self.commit(changes);
         out
+    }
+
+    /// Teile von einem zusammengefassten Objekt für seine Kopie, jedes mit eigener Nummer
+    fn copy_parts(&self, from: Id, path: &GamePath, to: Id) -> Option<MapFile> {
+        let open = self.files.iter().find(|f| f.parent == Some(from));
+        let mut byml = match open {
+            Some(file) => file.byml.clone(),
+            None => self.workspace.as_ref()?.read_byml(path).ok()?,
+        };
+        if let Some(Node::Array(actors)) = byml.root.get_mut("Actors") {
+            for actor in actors {
+                let hash = self.free_hash(number(actor.get("Hash")).unwrap_or(0));
+                set(actor, "Hash", Some(Node::U64(hash)));
+                let own = Node::Map(vec![("ID".into(), Node::U64(hash))]);
+                set(
+                    actor,
+                    "Phive",
+                    Some(Node::Map(vec![("Placement".into(), own)])),
+                );
+                set(actor, "SRTHash", Some(Node::U32(hash as u32)));
+            }
+        }
+        let folder = path.0.rsplit_once('/')?.0;
+        Some(MapFile {
+            path: GamePath(format!(
+                "{folder}/Mrg_{:08x}_{}.bcett.byml.zs",
+                to.hash as u32, to.hash
+            )),
+            byml,
+            changed: true,
+            parent: Some(to),
+            stamp: stamp(),
+        })
     }
 
     pub fn add(&mut self, file: usize, name: &str, position: Vec3) -> Option<Id> {
@@ -507,6 +784,9 @@ impl Map {
                     });
                     continue;
                 }
+                if !points_to(actor, &gone) {
+                    continue;
+                }
                 let mut after = actor.clone();
                 if drop_links(&mut after, &gone) {
                     changes.push(Change {
@@ -538,7 +818,7 @@ impl Map {
     }
 
     pub fn link(&mut self, from: Id, to: u64, name: &str) {
-        self.edit(&[from], |actor| {
+        self.edit(&[from], |actor, _| {
             let entry = |name: &str, node: Node| (name.to_owned(), node);
             let link = Node::Map(vec![
                 entry("Dst", Node::U64(to)),
@@ -554,7 +834,7 @@ impl Map {
     }
 
     pub fn unlink(&mut self, from: Id, index: usize) {
-        self.edit(&[from], |actor| {
+        self.edit(&[from], |actor, _| {
             if let Some(Node::Array(links)) = actor.get_mut("Links")
                 && index < links.len()
             {
@@ -644,14 +924,25 @@ impl Map {
         }
     }
 
-    /// Schreibt geänderte Dateien in den Mod. Kopierte Truhen und so weiter bekommen dabei ihren
-    /// Platz im Spielstand.
+    /// Schreibt geänderte Dateien in den Mod. Neue Objekte bekommen dabei ihren Platz in der Physik
+    /// und im Spielstand.
     pub fn save(&mut self, workspace: &Workspace) -> Result<Vec<String>> {
         let mut out = Vec::new();
-        for file in self.files.iter_mut().filter(|f| f.changed) {
+        let mut files = Vec::new();
+        let mut last = HashMap::new();
+        // teile von etwas, das es nicht mehr gibt, braucht keiner
+        let lost: Vec<bool> = (0..self.files.len())
+            .map(|i| self.files[i].parent.is_some() && self.whole(i).is_none())
+            .collect();
+        let files_now = self.files.iter_mut().zip(lost);
+        for (file, _) in files_now.filter(|(f, lost)| f.changed && !lost) {
+            if let Ok(old) = workspace.read_byml(&file.path) {
+                last.insert(file.path.clone(), old);
+            }
             workspace.write_byml(&file.path, &file.byml)?;
             file.changed = false;
             out.push(file.path.0.clone());
+            files.push(file.path.clone());
         }
         let copies = std::mem::take(&mut self.copies);
         let copies: Vec<_> = copies.into_iter().filter(|c| self.is_used(c.1)).collect();
@@ -671,6 +962,7 @@ impl Map {
                 out.push(format!("{} ({count} new objects)", entry.path));
             }
         }
+        out.extend(connect(workspace, &files, &last)?);
         Ok(out)
     }
 }

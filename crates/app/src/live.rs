@@ -52,7 +52,7 @@ struct Table {
 }
 
 // die gleichen zahlen wie in der totk.hpp, der test unten passt drauf auf
-const TABLES: [Table; 2] = [
+const TABLES: [Table; 5] = [
     Table {
         version: "1.0.0",
         sign: (0x021f_74f8, 0xf001_1b68),
@@ -71,6 +71,63 @@ const TABLES: [Table; 2] = [
         position: 0x2ac,
         rotation: 0x2b8,
         stamina: 0x1358,
+    },
+    Table {
+        version: "1.1.0",
+        sign: (0x0227_87f8, 0xf001_1e28),
+        frame: 0x00a3_9e64,
+        scene: 0x0472_ac58,
+        actors: 0x0472_5040,
+        spawn: 0x00bd_e0ac,
+        set_matrix: 0x0070_e204,
+        world: 0x046d_06f8,
+        set_weather: 0x01e1_8f38,
+        gamedata: 0x0472_42b8,
+        get_int: 0x00f4_f588,
+        set_int: 0x00b7_ce98,
+        name: 0x218,
+        components: 0x228,
+        position: 0x2b4,
+        rotation: 0x2c0,
+        stamina: 0x1388,
+    },
+    Table {
+        version: "1.1.1",
+        sign: (0x0227_b7e8, 0x9001_1e68),
+        frame: 0x0092_b948,
+        scene: 0x0473_2b78,
+        actors: 0x0472_cf60,
+        spawn: 0x00bc_6b08,
+        set_matrix: 0x009e_20d0,
+        world: 0x046d_8628,
+        set_weather: 0x01e1_6008,
+        gamedata: 0x0472_c1d8,
+        get_int: 0x00f7_918c,
+        set_int: 0x00bd_b038,
+        name: 0x218,
+        components: 0x228,
+        position: 0x2b4,
+        rotation: 0x2c0,
+        stamina: 0x1388,
+    },
+    Table {
+        version: "1.2.0",
+        sign: (0x0226_6968, 0xf001_1e28),
+        frame: 0x0093_e450,
+        scene: 0x0471_94b8,
+        actors: 0x0471_38a0,
+        spawn: 0x00b6_574c,
+        set_matrix: 0x006b_3cd0,
+        world: 0x046b_ef00,
+        set_weather: 0x01e0_1780,
+        gamedata: 0x0471_2b18,
+        get_int: 0x00f5_3028,
+        set_int: 0x00b2_0318,
+        name: 0x218,
+        components: 0x228,
+        position: 0x2b4,
+        rotation: 0x2c0,
+        stamina: 0x1388,
     },
     Table {
         version: "1.2.1",
@@ -357,7 +414,10 @@ pub fn grant(gdb: &mut Gdb, base: u64, known: &[u64], wish: Wish) -> io::Result<
         code.is_ok_and(|c| c == t.sign.1.to_le_bytes())
     });
     let table = table.ok_or_else(|| {
-        io::Error::other("This only works with 1.0.0 and 1.2.1, and the game has to be running.")
+        let all = TABLES.each_ref().map(|t| t.version).join(", ");
+        io::Error::other(format!(
+            "This only works with {all}, and the game has to be running."
+        ))
     })?;
     let mut game = Game { gdb, base, table };
     let known = known.contains(&(base + table.frame));

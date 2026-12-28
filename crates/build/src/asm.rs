@@ -159,7 +159,7 @@ impl Line<'_> {
         ))
     }
 
-    /// Abstand zu einer Adresse, `bits` Stellen breit
+    /// Wie weit es bis zu einer Adresse ist, passt in `bits` Stellen
     fn way(&self, i: usize, bits: u32) -> Result<u32> {
         let target = self.value(i)?;
         let way = target - i64::from(self.at);
@@ -275,7 +275,7 @@ impl Line<'_> {
         Ok(code(minus) | 0x1100_0000 | high << 22 | (value as u32) << 10 | a.number << 5 | number)
     }
 
-    /// Register aus oder in den Speicher, `[x0]` oder `[x0, #8]`
+    /// Register in den Speicher oder zurück, `[x0]` oder `[x0, #8]`
     fn memory(&self, load: bool, narrow: Option<u32>) -> Result<u32> {
         self.ends(2)?;
         let value = self.any(0)?;
@@ -500,7 +500,7 @@ ldrh w0, [x1, #2]|strh w1, [x2, #-6]|fmov s0, #1.0|fmov s1, #-0.5|fmov d2, #31.0
 fmov s0, w9|fmov w9, s0|fmov d1, x1|fmov x1, d1|fmov s4, s5|fmov d4, d5|fadd s0, s1, s2|fsub d0, d1, d2|\
 fmul s0, s0, s1|fdiv s3, s4, s5|ldr lr, [sp, #0x18]";
 
-    /// Der Assembler von devkitPro muss auf dasselbe kommen.
+    /// Beim Assembler von devkitPro muss das Gleiche rauskommen.
     #[test]
     fn everything_matches_the_real_assembler() {
         let tools = std::path::Path::new("C:/devkitPro/devkitA64/bin");

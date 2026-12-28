@@ -5,7 +5,7 @@ use eframe::egui::{
     Button, CollapsingHeader, Color32, ComboBox, Label, RichText, ScrollArea, TextEdit, Ui, vec2,
 };
 use formats::msbt::Msbt;
-use project::{GamePath, Workspace};
+use project::{GamePath, Workspace, easy::VERSIONS};
 
 use crate::{
     docs::{ACCENT, Action, card_frame},
@@ -15,15 +15,14 @@ use crate::{
 
 const OFFSETS: &str = include_str!("../docs/offsets.tsv");
 const FIELDS: &str = include_str!("../docs/fields.tsv");
-const VERSIONS: [&str; 2] = ["1.0.0", "1.2.1"];
 
 struct Offset {
     group: &'static str,
     name: &'static str,
     kind: &'static str,
     /// Je Spielversion, leer wenn unbekannt
-    at: [&'static str; 2],
-    sure: [&'static str; 2],
+    at: [&'static str; VERSIONS.len()],
+    sure: [&'static str; VERSIONS.len()],
     call: &'static str,
     about: &'static str,
 }
@@ -31,7 +30,7 @@ struct Offset {
 struct Field {
     thing: &'static str,
     name: &'static str,
-    at: [&'static str; 2],
+    at: [&'static str; VERSIONS.len()],
     kind: &'static str,
     about: &'static str,
 }
@@ -45,15 +44,18 @@ struct ActorRow {
 fn offsets() -> Vec<Offset> {
     let rows = OFFSETS.lines().filter_map(|line| {
         let cells: Vec<&str> = line.split('\t').collect();
-        let [group, name, kind, a, b, sure_a, sure_b, call, about] = cells[..] else {
+        let (&[group, name, kind], rest) = cells.split_first_chunk()?;
+        let (&at, rest) = rest.split_first_chunk()?;
+        let (&sure, rest) = rest.split_first_chunk()?;
+        let &[call, about] = rest else {
             return None;
         };
         Some(Offset {
             group,
             name,
             kind,
-            at: [a, b],
-            sure: [sure_a, sure_b],
+            at,
+            sure,
             call,
             about,
         })
@@ -64,13 +66,15 @@ fn offsets() -> Vec<Offset> {
 fn fields() -> Vec<Field> {
     let rows = FIELDS.lines().filter_map(|line| {
         let cells: Vec<&str> = line.split('\t').collect();
-        let [thing, name, a, b, kind, about] = cells[..] else {
+        let (&[thing, name], rest) = cells.split_first_chunk()?;
+        let (&at, rest) = rest.split_first_chunk()?;
+        let &[kind, about] = rest else {
             return None;
         };
         Some(Field {
             thing,
             name,
-            at: [a, b],
+            at,
             kind,
             about,
         })
@@ -221,9 +225,7 @@ impl Reference {
             }
         });
         let v = self.version;
-        if v == 1 {
-            ui.colored_label(WARNING, "Your mod can run on both versions. If you need a number from here, look it up for 1.0.0 as well and use totk::ByVersion.");
-        }
+        ui.weak("Your mod can run on all of these versions. \"Copy as code\" in the details gives you one line with every address.");
         let mut action = None;
         let mut last = "";
         let mut count = 0;
@@ -272,8 +274,8 @@ impl Reference {
         }
         self.search_bar(ui, "hearts, position, clock …");
         let v = self.version;
-        if v == 1 {
-            ui.colored_label(WARNING, "Most of the 1.2.1 fields were only read in the code. Test them before you trust them.");
+        if v > 0 {
+            ui.colored_label(WARNING, "Name, position, hearts, stamina, clock and camera were tried in every version. Most of the others were only read in the code, so test them before you trust them.");
         }
         let mut last = "";
         for f in &self.fields {
@@ -408,8 +410,8 @@ impl Offset {
         let offset = u32::from_str_radix(self.at[v].trim_start_matches("0x"), 16).ok()?;
         ui.horizontal(|ui| {
             if ui.small_button("Copy as code").clicked() {
-                let line = format!("constexpr uintptr_t {} = {};", self.name, self.at[v]);
-                ui.copy_text(line);
+                let all = self.at.join(", ");
+                ui.copy_text(format!("constexpr totk::ByVersion {}{{{all}}};", self.name));
             }
             if self.kind == "data" {
                 return;

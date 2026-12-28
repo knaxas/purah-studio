@@ -1,6 +1,6 @@
 //! Karteneditor: von oben oder in 3D, Objekte anklicken, schieben, kopieren
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap},
     sync::Arc,
 };
 
@@ -9,22 +9,18 @@ use eframe::egui::{
     ScrollArea, Sense, Stroke, TextEdit, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
 };
 use formats::byml::Node;
-use model::{
-    Model, material, math,
-    preview::{Body, Textures},
-    render::{self, Camera, Levels, Mesh},
-};
 use project::{
     GamePath, Workspace,
     actor::pack,
-    map::{self, Ground, Id, Item, Map, Rail, Vec3},
+    create::Goods,
+    map::{self, Ground, Id, Item, Map, Rail, Vec3, section},
 };
 
 use crate::{
     ground_tool::Shaper,
     jobs::Job,
-    model_view::picture,
     shared::{BAD, GOOD},
+    workshop::pick,
 };
 
 struct Loaded {
@@ -33,20 +29,12 @@ struct Loaded {
     ground: Option<(char, Result<Ground, String>)>,
 }
 
-/// Fertige Modelle für die 3D-Ansicht, je Actor eins
-#[derive(Default)]
-struct Library {
-    bodies: HashMap<String, Option<Arc<Body>>>,
-    textures: Textures,
+/// Welche Objekte aus welcher Datei kommen, und welcher Stand das ist
+pub struct Group {
+    pub stamps: [u64; 2],
+    pub items: std::ops::Range<usize>,
+    pub parent: Option<Id>,
 }
-
-struct Scene {
-    meshes: Vec<Mesh>,
-    library: Arc<std::sync::Mutex<Library>>,
-}
-
-/// Bild, Pixelgröße und die Kamera dazu
-type Picture = (Vec<u8>, [usize; 2], Camera);
 
 #[derive(PartialEq)]
 enum Drag {
@@ -57,49 +45,55 @@ enum Drag {
     Point(Id, usize, Vec3),
 }
 
+/// Inhalt einer Truhe und was daran klebt
+const CHEST: [&str; 2] = ["Drop__DropActor", "Drop__DropActor_Attachment"];
+
 pub struct MapView {
     /// Verbindung zum laufenden Spiel: wo Link steht, und wo er hin soll
     pub is_live: bool,
     pub link: Option<[f32; 3]>,
     pub teleport: Option<[f32; 3]>,
-    workspace: Option<Arc<Workspace>>,
-    all: Vec<String>,
-    folder: String,
+    pub workspace: Option<Arc<Workspace>>,
+    pub all: Vec<String>,
+    pub folder: String,
     filter: String,
-    map: Map,
-    items: Vec<Item>,
+    pub map: Map,
+    pub items: Vec<Item>,
+    pub groups: Vec<Group>,
     rails: Vec<Rail>,
     revision: u64,
     job: Option<Job<Loaded>>,
-    message: Option<Result<String, String>>,
+    pub message: Option<Result<String, String>>,
     ground: Option<(char, Result<Ground, String>)>,
     backdrop: Option<TextureHandle>,
     /// Weltkoordinate in der Bildmitte und Pixel pro Meter
     center: [f32; 2],
     zoom: f32,
     fit: bool,
-    selected: BTreeSet<Id>,
+    pub selected: BTreeSet<Id>,
     drag: Drag,
     menu_at: Vec3,
-    query: String,
+    /// Da kommt Neues hin, wenn die 3D-Ansicht offen ist
+    pub middle: Option<Vec3>,
+    /// Hier soll die 3D-Ansicht hin fliegen.
+    pub jump: Option<Vec3>,
+    /// So oft wurde der Boden schon umgeformt.
+    pub shaped: u64,
+    pub query: String,
     names: bool,
-    follow: bool,
+    pub follow: bool,
     show_rails: bool,
-    only: String,
-    new_name: String,
-    actors: Vec<String>,
-    link_from: Option<Id>,
+    pub only: String,
+    pub new_name: String,
+    pub actors: Vec<String>,
+    goods: Option<Arc<Goods>>,
+    loading_goods: Option<Job<Arc<Goods>>>,
+    /// Was gerade bei der ausgewählten Truhe eingetippt ist
+    chest: Option<(Id, u64, [String; 2])>,
+    pub link_from: Option<Id>,
     link_name: String,
     text: Option<(Id, u64, String)>,
     text_error: String,
-    solid: bool,
-    camera: Camera,
-    library: Arc<std::sync::Mutex<Library>>,
-    models: Option<Job<()>>,
-    scene: Option<(u64, [i32; 3], Arc<Scene>)>,
-    drawing: Option<Job<Picture>>,
-    drawn: Option<(Camera, TextureHandle)>,
-    stale: bool,
     shaper: Shaper,
 }
 
@@ -115,6 +109,7 @@ impl Default for MapView {
             filter: String::new(),
             map: Map::default(),
             items: Vec::new(),
+            groups: Vec::new(),
             rails: Vec::new(),
             revision: 0,
             job: None,
@@ -127,6 +122,9 @@ impl Default for MapView {
             selected: BTreeSet::new(),
             drag: Drag::Nothing,
             menu_at: [0.0; 3],
+            middle: None,
+            jump: None,
+            shaped: 0,
             query: String::new(),
             names: true,
             follow: true,
@@ -134,29 +132,19 @@ impl Default for MapView {
             only: String::new(),
             new_name: String::new(),
             actors: Vec::new(),
+            goods: None,
+            loading_goods: None,
+            chest: None,
             link_from: None,
             link_name: "BasicSig".into(),
             text: None,
             text_error: String::new(),
-            solid: false,
-            camera: Camera {
-                target: [0.0; 3],
-                distance: 60.0,
-                yaw: 0.6,
-                pitch: 0.6,
-            },
-            library: Arc::default(),
-            models: None,
-            scene: None,
-            drawing: None,
-            drawn: None,
-            stale: true,
             shaper: Shaper::default(),
         }
     }
 }
 
-fn color(name: &str) -> Color32 {
+pub fn color(name: &str) -> Color32 {
     let kinds = [
         ("Enemy_", (240, 90, 80)),
         ("Npc_", (90, 160, 250)),
@@ -175,10 +163,18 @@ fn color(name: &str) -> Color32 {
 
 fn layer(folder: &str) -> Option<char> {
     match folder {
-        "Banc/MinusField" => Some('U'),
+        _ if folder.starts_with("Banc/MinusField") => Some('U'),
         "Banc/MainField/Sky" => Some('S'),
         _ if folder.starts_with("Banc/MainField") => Some('G'),
         _ => None,
+    }
+}
+
+/// Welches Gelände unter diesem Kartenordner liegt
+pub fn ground_name(folder: &str) -> Option<&'static str> {
+    match layer(folder)? {
+        'U' => Some("MinusField"),
+        _ => Some("MainField"),
     }
 }
 
@@ -190,21 +186,7 @@ fn field(folder: &str) -> Option<&'static str> {
     }
 }
 
-/// `G-5` steht für einen Kilometer im Quadrat.
-fn section(x: f32, z: f32) -> Option<String> {
-    let column = ((x + 5000.0) / 1000.0).floor();
-    let row = ((z + 4000.0) / 1000.0).floor();
-    if !(0.0..10.0).contains(&column) || !(0.0..8.0).contains(&row) {
-        return None;
-    }
-    Some(format!(
-        "{}-{}",
-        (b'A' + column as u8) as char,
-        row as u8 + 1
-    ))
-}
-
-fn model_path(workspace: &Workspace, actor: &str) -> Option<GamePath> {
+pub fn model_path(workspace: &Workspace, actor: &str) -> Option<GamePath> {
     let mut pack = pack(actor);
     let files = workspace.list_archive(&pack).ok()?;
     let find = |part: &str| files.iter().find(|f| f.0.contains(part));
@@ -216,36 +198,6 @@ fn model_path(workspace: &Workspace, actor: &str) -> Option<GamePath> {
     let (folder, name) = (text("ModelProjectName")?, text("FmdbName")?);
     pack.0 = format!("Model/{folder}.{name}.bfres.mc");
     Some(pack)
-}
-
-fn load_body(workspace: &Workspace, actor: &str, library: &std::sync::Mutex<Library>) {
-    let body = model_path(workspace, actor).and_then(|path| {
-        let data = workspace.read(&path).ok()?;
-        let model = Model::open(&data).ok()?.into_iter().next()?;
-        let plain = formats::mcpk::Package::parse(&data).ok()?.body;
-        let names = workspace.read(&GamePath(material::NAMES.into())).ok()?;
-        let names = material::Names::read(&names).unwrap_or_default();
-        let sheets = material::read(&plain, &names).unwrap_or_default();
-        let sheets = sheets.into_iter().next().unwrap_or_default();
-        let mut load = |name: &str| {
-            let mut image = picture(workspace, name)?;
-            while image.width.max(image.height) > 128 {
-                image = image.half();
-            }
-            Some(render::Texture {
-                width: image.width,
-                height: image.height,
-                rgba: image.rgba,
-            })
-        };
-        let mut library = library.lock().ok()?;
-        let middle = |count: usize| count / 2;
-        let textures = &mut library.textures;
-        Some(Body::simple(&model, &sheets, textures, &mut load, middle))
-    });
-    if let Ok(mut library) = library.lock() {
-        library.bodies.insert(actor.to_owned(), body.map(Arc::new));
-    }
 }
 
 impl MapView {
@@ -270,7 +222,9 @@ impl MapView {
             return Err("Open a mod to make changes.".into());
         }
         let written = self.map.save(&workspace)?;
-        self.message = Some(Ok(format!("{} files saved", written.len())));
+        let solid = written.iter().any(|f| f.ends_with("(collision)"));
+        let more = if solid { ", collision included" } else { "" };
+        self.message = Some(Ok(format!("{} files saved{more}", written.len())));
         Ok(written)
     }
 
@@ -284,7 +238,7 @@ impl MapView {
         self.fit = true;
     }
 
-    fn set_workspace(&mut self, workspace: &Arc<Workspace>) {
+    pub fn set_workspace(&mut self, workspace: &Arc<Workspace>) {
         let same = |w: &Arc<Workspace>| w.dump == workspace.dump && w.overlay == workspace.overlay;
         if self.workspace.as_ref().is_some_and(same) {
             return;
@@ -300,10 +254,12 @@ impl MapView {
         };
     }
 
-    fn load(&mut self, ctx: &Context, paths: Vec<GamePath>) {
+    pub fn load(&mut self, ctx: &Context, paths: Vec<GamePath>) {
         let Some(workspace) = self.workspace.clone().filter(|_| self.job.is_none()) else {
             return;
         };
+        // vielleicht gibt es inzwischen eigene waffen
+        self.goods = None;
         let mut map = std::mem::take(&mut self.map);
         let wanted = layer(&self.folder);
         let ground = wanted.filter(|l| self.ground.as_ref().is_none_or(|g| g.0 != *l));
@@ -316,7 +272,7 @@ impl MapView {
         }));
     }
 
-    fn poll(&mut self, ctx: &Context) {
+    pub fn poll(&mut self, ctx: &Context) {
         if let Some(result) = self.job.as_ref().and_then(Job::poll) {
             self.job = None;
             match result {
@@ -338,13 +294,16 @@ impl MapView {
                 }
             }
         }
+        self.catch_up();
+    }
+
+    pub fn catch_up(&mut self) {
         if self.map.revision != self.revision && self.job.is_none() {
             self.revision = self.map.revision;
-            self.items = self.map.items();
+            self.refresh();
             self.rails = self.map.rails();
-            let known: HashSet<Id> = self.items.iter().map(|i| i.id).collect();
-            self.selected.retain(|id| known.contains(id));
-            self.stale = true;
+            let map = &self.map;
+            self.selected.retain(|id| map.item(*id).is_some());
             if std::mem::take(&mut self.fit) && !self.items.is_empty() {
                 let mut low = [f32::MAX; 2];
                 let mut high = [f32::MIN; 2];
@@ -361,6 +320,33 @@ impl MapView {
         }
     }
 
+    /// Liest nur die Dateien neu, die sich geändert haben. Ganz Hyrule dauert sonst jedes mal.
+    fn refresh(&mut self) {
+        let old = std::mem::take(&mut self.items);
+        let mut items = Vec::with_capacity(old.len());
+        let mut old = old.into_iter();
+        let mut groups = Vec::with_capacity(self.map.files.len());
+        for (index, file) in self.map.files.iter().enumerate() {
+            let above = file.parent.map_or(0, |p| self.map.files[p.file].stamp);
+            let start = items.len();
+            let known = self.groups.get(index);
+            let before = old.by_ref().take(known.map_or(0, |g| g.items.len()));
+            if known.is_some_and(|g| g.stamps == [file.stamp, above]) {
+                items.extend(before);
+            } else {
+                before.for_each(drop);
+                items.extend(self.map.items_in(index));
+            }
+            groups.push(Group {
+                stamps: [file.stamp, above],
+                items: start..items.len(),
+                parent: file.parent,
+            });
+        }
+        self.items = items;
+        self.groups = groups;
+    }
+
     /// `true`, wenn etwas in den Mod geschrieben wurde
     pub fn ui(&mut self, ui: &mut Ui, workspace: Option<&Arc<Workspace>>) -> bool {
         let Some(workspace) = workspace else {
@@ -369,9 +355,11 @@ impl MapView {
         };
         self.set_workspace(workspace);
         self.poll(ui.ctx());
+        self.middle = None;
         let mut wrote = self.shaper.poll();
         if wrote && self.job.is_none() {
             // der boden sieht jetzt anders aus
+            self.shaped += 1;
             self.ground = None;
             self.load(ui.ctx(), Vec::new());
         }
@@ -398,15 +386,11 @@ impl MapView {
         if ui.memory(|m| m.focused().is_none()) {
             wrote |= self.keys(ui);
         }
-        if self.solid {
-            self.space(ui);
-        } else {
-            self.plan(ui);
-        }
+        self.plan(ui);
         wrote
     }
 
-    fn toolbar(&mut self, ui: &mut Ui) -> bool {
+    pub fn save_button(&mut self, ui: &mut Ui) -> bool {
         let mut wrote = false;
         let can_write = self.workspace.as_ref().is_some_and(|w| w.overlay.is_some());
         let save = ui
@@ -425,14 +409,11 @@ impl MapView {
                 Err(e) => self.message = Some(Err(e)),
             }
         }
-        ui.selectable_value(&mut self.solid, false, "From above");
-        if ui.selectable_value(&mut self.solid, true, "3D").clicked() {
-            let height = self.ground_at(self.center[0], self.center[1]);
-            let near = self.selected_items().first().map(|i| i.position);
-            self.camera.target =
-                near.unwrap_or([self.center[0], height.unwrap_or(0.0), self.center[1]]);
-            self.stale = true;
-        }
+        wrote
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui) -> bool {
+        let wrote = self.save_button(ui);
         ui.checkbox(&mut self.names, "Names");
         ui.checkbox(&mut self.show_rails, "Rails");
         ui.checkbox(&mut self.follow, "Follow the ground")
@@ -480,12 +461,12 @@ impl MapView {
         wrote
     }
 
-    fn matches(query: &str, item: &Item) -> bool {
+    pub fn matches(query: &str, item: &Item) -> bool {
         item.name.to_lowercase().contains(query) || item.id.hash.to_string() == query
     }
 
     /// Springt zum nächsten Treffer hinter der jetzigen Auswahl.
-    fn find(&mut self) {
+    pub fn find(&mut self) {
         let query = self.query.trim().to_lowercase();
         if query.is_empty() {
             return;
@@ -507,16 +488,15 @@ impl MapView {
         }
     }
 
-    fn go_to(&mut self, id: Id) {
+    pub fn go_to(&mut self, id: Id) {
         let Some(item) = self.items.iter().find(|i| i.id == id) else {
             return;
         };
         self.message = None;
         self.center = [item.position[0], item.position[2]];
+        self.jump = Some(item.position);
         self.zoom = self.zoom.max(4.0);
-        self.camera.target = item.position;
         self.selected = BTreeSet::from([id]);
-        self.stale = true;
     }
 
     fn sections(&mut self, ui: &mut Ui) {
@@ -619,18 +599,18 @@ impl MapView {
         }
     }
 
-    fn selected_items(&self) -> Vec<&Item> {
+    pub fn selected_items(&self) -> Vec<&Item> {
         let chosen = |i: &&Item| self.selected.contains(&i.id);
         self.items.iter().filter(chosen).collect()
     }
 
-    fn properties(&mut self, ui: &mut Ui) {
+    pub fn properties(&mut self, ui: &mut Ui) {
         self.adding(ui);
         ui.separator();
         let ids: Vec<Id> = self.selected.iter().copied().collect();
         if ids.len() != 1 {
             match ids.len() {
-                0 => ui.weak("Click an object. Drag a box to select several."),
+                0 => ui.weak("Click an object to select it. Hold Ctrl for several."),
                 count => ui.label(format!("{count} objects selected")),
             };
             self.many(ui, &ids);
@@ -650,6 +630,14 @@ impl MapView {
                         ui.ctx().copy_text(id.hash.to_string());
                     }
                 });
+                let whole = self.map.files.get(id.file).and_then(|f| f.parent);
+                if let Some(whole) = whole {
+                    let hint = "This is one part of a group that the game loads together";
+                    let button = ui.button("Select the whole group").on_hover_text(hint);
+                    if button.clicked() {
+                        self.selected = BTreeSet::from([whole]);
+                    }
+                }
                 if let Some(file) = self.map.files.get(id.file) {
                     ui.weak(file.path.name().trim_end_matches(".bcett.byml.zs"));
                 }
@@ -665,14 +653,78 @@ impl MapView {
                     } else {
                         item.rotation
                     };
-                    self.map.place(id, position, rotation, scale);
+                    let ids = self.chosen();
+                    let all = ids.iter().map(|id| (*id, position, rotation, scale));
+                    self.map.place_all(&all.collect::<Vec<_>>());
                 }
                 self.many(ui, &ids);
                 ui.separator();
+                if item.name.starts_with("TBox") {
+                    self.chest(ui, id);
+                    ui.separator();
+                }
                 self.links(ui, &item);
                 ui.separator();
                 self.entry_text(ui, id);
             });
+    }
+
+    fn chest(&mut self, ui: &mut Ui, id: Id) {
+        if let Some(goods) = self.loading_goods.as_ref().and_then(Job::poll) {
+            self.loading_goods = None;
+            self.goods = Some(goods.unwrap_or_default());
+        }
+        if let Some(workspace) = &self.workspace
+            && self.goods.is_none()
+            && self.loading_goods.is_none()
+        {
+            let workspace = workspace.clone();
+            let work = move |_: &_| Arc::new(Goods::read(&workspace));
+            self.loading_goods = Some(Job::start(ui.ctx(), work));
+        }
+        ui.strong("Chest");
+        let Some(goods) = &self.goods else {
+            ui.spinner();
+            return;
+        };
+        let old = CHEST.map(|key| self.map.dynamic(id, key).unwrap_or_default().to_owned());
+        let current = (id, self.map.revision);
+        if self.chest.as_ref().is_none_or(|c| (c.0, c.1) != current) {
+            self.chest = Some((id, self.map.revision, old.clone()));
+        }
+        let Some((_, _, new)) = &mut self.chest else {
+            return;
+        };
+        let holds_weapon = new[0].starts_with("Weapon_");
+        let lines = [("Inside", &goods.items), ("Fused to it", &goods.parts)];
+        let mut is_ready = true;
+        for (i, (title, all)) in lines.into_iter().enumerate() {
+            if i == 1 && !holds_weapon {
+                continue;
+            }
+            let value = &mut new[i];
+            let edit = ui.horizontal(|ui| {
+                let label = ui.label(title);
+                let edit = TextEdit::singleline(value).hint_text("nothing");
+                ui.add(edit.desired_width(f32::INFINITY))
+                    .labelled_by(label.id)
+            });
+            pick(ui, value, Some(all), Some(&goods.names), |_| true);
+            is_ready &= if value.is_empty() {
+                // sonst ist die truhe schon leer, während man noch den neuen namen tippt
+                !edit.inner.has_focus()
+            } else {
+                *value == old[i] || all.contains(value)
+            };
+        }
+        if !is_ready {
+            ui.weak("Type a name like diamond and pick it from the list.");
+        } else if *new != old {
+            // ohne waffe gibt es auch nichts, woran etwas kleben kann
+            let part = if holds_weapon { new[1].as_str() } else { "" };
+            let values = [(CHEST[0], new[0].as_str()), (CHEST[1], part)];
+            self.map.set_dynamic(id, &values);
+        }
     }
 
     fn many(&mut self, ui: &mut Ui, ids: &[Id]) {
@@ -684,7 +736,7 @@ impl MapView {
                 self.duplicate();
             }
             if ui.button("Delete").on_hover_text("Del").clicked() {
-                self.map.delete(ids);
+                self.delete();
             }
             if ui.button("Put on the ground").clicked() {
                 self.drop_down(ids);
@@ -692,8 +744,18 @@ impl MapView {
         });
     }
 
-    fn duplicate(&mut self) {
+    /// Die Auswahl, dazu die groben Modelle für die Ferne
+    pub fn chosen(&self) -> Vec<Id> {
         let ids: Vec<Id> = self.selected.iter().copied().collect();
+        self.map.with_far(&ids)
+    }
+
+    pub fn delete(&mut self) {
+        self.map.delete(&self.chosen());
+    }
+
+    pub fn duplicate(&mut self) {
+        let ids = self.chosen();
         self.selected = self
             .map
             .duplicate(&ids, [2.0, 0.0, 2.0])
@@ -701,7 +763,7 @@ impl MapView {
             .collect();
     }
 
-    fn ground_at(&self, x: f32, z: f32) -> Option<f32> {
+    pub fn ground_at(&self, x: f32, z: f32) -> Option<f32> {
         self.ground.as_ref()?.1.as_ref().ok()?.at(x, z)
     }
 
@@ -814,13 +876,9 @@ impl MapView {
                 .on_disabled_hover_text("Load a part of the map and enter an existing actor")
                 .clicked()
             {
-                let at = if self.solid {
-                    self.camera.target
-                } else {
-                    let [x, z] = self.center;
-                    [x, self.ground_at(x, z).unwrap_or(0.0), z]
-                };
-                self.add_at(at);
+                let [x, z] = self.center;
+                let ground = self.ground_at(x, z).unwrap_or(0.0);
+                self.add_at(self.middle.unwrap_or([x, ground, z]));
             }
         });
         if self.new_name.len() > 2 && !self.actors.contains(&self.new_name) {
@@ -840,7 +898,7 @@ impl MapView {
     }
 
     /// Neues kommt in die Datei, die an der Stelle zuständig ist, am liebsten `_Dynamic`.
-    fn add_at(&mut self, at: Vec3) {
+    pub fn add_at(&mut self, at: Vec3) {
         let name = section(at[0], at[2]).filter(|_| layer(&self.folder).is_some());
         let rank = |path: &GamePath| {
             let own = name
@@ -857,7 +915,7 @@ impl MapView {
         }
     }
 
-    fn keys(&mut self, ui: &Ui) -> bool {
+    pub fn keys(&mut self, ui: &Ui) -> bool {
         let pressed =
             |modifiers: Modifiers, key: Key| ui.input_mut(|i| i.consume_key(modifiers, key));
         if pressed(Modifiers::CTRL | Modifiers::SHIFT, Key::Z) || pressed(Modifiers::CTRL, Key::Y) {
@@ -870,8 +928,7 @@ impl MapView {
             self.duplicate();
         }
         if pressed(Modifiers::NONE, Key::Delete) {
-            let ids: Vec<Id> = self.selected.iter().copied().collect();
-            self.map.delete(&ids);
+            self.delete();
         }
         if pressed(Modifiers::NONE, Key::Escape) {
             self.link_from = None;
@@ -886,13 +943,13 @@ impl MapView {
         false
     }
 
-    fn is_shown(&self, item: &Item) -> bool {
+    pub fn filter(&self) -> impl Fn(&Item) -> bool + use<> {
         let only = self.only.trim().to_lowercase();
-        only.is_empty() || Self::matches(&only, item)
+        move |item| only.is_empty() || Self::matches(&only, item)
     }
 
     /// Klick auf ein Objekt, mit Strg oder Umschalt zur Auswahl dazu
-    fn click(&mut self, hit: Option<Id>, more: bool) {
+    pub fn click(&mut self, hit: Option<Id>, more: bool) {
         if let (Some(from), Some(to)) = (self.link_from, hit) {
             self.map.link(from, to.hash, &self.link_name);
             self.link_from = None;
@@ -908,11 +965,11 @@ impl MapView {
         }
     }
 
-    fn finish_move(&mut self, mut way: Vec3) {
+    pub fn finish_move(&mut self, mut way: Vec3) {
         if way == [0.0; 3] {
             return;
         }
-        let ids: Vec<Id> = self.selected.iter().copied().collect();
+        let ids = self.chosen();
         if !self.follow || way[1] != 0.0 {
             self.map.move_by(&ids, way);
             return;
@@ -979,7 +1036,11 @@ impl MapView {
         let mut labels = Vec::new();
         let size = (zoom * 0.8).clamp(1.5, 6.0);
         let visible = area.expand(20.0);
-        for item in self.items.iter().filter(|i| self.is_shown(i)) {
+        let is_shown = self.filter();
+        // von ganz weit weg liegen tausende auf dem gleichen pixel
+        let wide = (area.width() / 2.0) as usize + 1;
+        let mut taken = vec![false; wide * ((area.height() / 2.0) as usize + 1)];
+        for item in self.items.iter().filter(|i| is_shown(i)) {
             let chosen = self.selected.contains(&item.id);
             let way = if chosen { moved } else { [0.0; 3] };
             let at = place(item.position[0] + way[0], item.position[2] + way[2]);
@@ -992,10 +1053,19 @@ impl MapView {
                     hit = Some((distance, item.id));
                 }
             }
+            if !chosen && area.contains(at) && self.items.len() > 20_000 {
+                let cell = (at - area.min) / 2.0;
+                let cell = taken.get_mut(cell.y as usize * wide + cell.x as usize);
+                if cell.is_some_and(|c| std::mem::replace(c, true)) {
+                    continue;
+                }
+            }
             let rect = Rect::from_center_size(at, Vec2::splat(size * 2.0));
             if chosen {
                 dots.add_colored_rect(rect.expand(2.5), Color32::WHITE);
-                self.arrows(&painter, item, at, &place);
+                if self.selected.len() < 20 {
+                    self.arrows(&painter, item, at, &place);
+                }
             }
             dots.add_colored_rect(rect, color(&item.name));
             if (self.names && zoom > 3.0 || chosen) && labels.len() < 400 {
@@ -1257,11 +1327,12 @@ impl MapView {
                 let inside = |i: &&Item| {
                     (a[0]..=b[0]).contains(&i.position[0]) && (a[1]..=b[1]).contains(&i.position[2])
                 };
+                let is_shown = self.filter();
                 let ids: Vec<Id> = self
                     .items
                     .iter()
                     .filter(inside)
-                    .filter(|i| self.is_shown(i))
+                    .filter(|i| is_shown(i))
                     .map(|i| i.id)
                     .collect();
                 if !modifiers.command && !modifiers.shift {
@@ -1285,301 +1356,6 @@ impl MapView {
             .collect();
         if !paths.is_empty() {
             self.load(ctx, paths);
-        }
-    }
-
-    /// Alles rund um den Blickpunkt, die Modelle kommen im Hintergrund nach und nach dazu.
-    fn build_scene(&mut self, ctx: &Context) {
-        if self.models.as_ref().is_some_and(|job| job.poll().is_some()) {
-            self.models = None;
-            self.stale = true;
-        }
-        let around = self.camera.target.map(|v| (v / 20.0).round() as i32);
-        let fresh = |s: &(u64, [i32; 3], Arc<Scene>)| (s.0, s.1) == (self.revision, around);
-        if !self.stale && self.scene.as_ref().is_some_and(fresh) {
-            return;
-        }
-        let target = self.camera.target;
-        let range = (self.camera.distance * 3.0).clamp(60.0, 400.0);
-        let mut near: Vec<(f32, &Item)> = self
-            .items
-            .iter()
-            .filter(|i| self.is_shown(i))
-            .map(|i| {
-                let way = math::sub(i.position, target);
-                (math::dot(way, way).sqrt(), i)
-            })
-            .filter(|(distance, _)| *distance < range)
-            .collect();
-        near.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut meshes = self
-            .ground_mesh(target, range)
-            .into_iter()
-            .collect::<Vec<_>>();
-        let mut missing: Vec<String> = Vec::new();
-        let mut budget = 500_000usize;
-        let Ok(library) = self.library.try_lock() else {
-            return;
-        };
-        for (_, item) in near.iter().take(1500) {
-            let Some(body) = library.bodies.get(&item.name) else {
-                if !missing.contains(&item.name) && missing.len() < 40 {
-                    missing.push(item.name.clone());
-                }
-                continue;
-            };
-            let turned = math::from_euler(item.rotation);
-            let place = math::compose(item.scale, turned, item.position);
-            let size = body
-                .as_ref()
-                .map_or(0, |b| b.meshes.iter().map(|m| m.triangles.len() / 3).sum());
-            if size == 0 || size > budget {
-                meshes.push(cube(&place, color(&item.name)));
-                continue;
-            }
-            budget -= size;
-            for mesh in body.iter().flat_map(|b| &b.meshes) {
-                meshes.push(Mesh {
-                    points: mesh
-                        .points
-                        .iter()
-                        .map(|p| math::point(&place, *p))
-                        .collect(),
-                    normals: mesh
-                        .normals
-                        .iter()
-                        .map(|n| math::normalize(math::direction(&place, *n)))
-                        .collect(),
-                    ..mesh.clone()
-                });
-            }
-        }
-        drop(library);
-        let scene = Scene {
-            meshes,
-            library: self.library.clone(),
-        };
-        self.scene = Some((self.revision, around, Arc::new(scene)));
-        self.stale = false;
-        self.drawn = None;
-        if !missing.is_empty()
-            && self.models.is_none()
-            && let Some(workspace) = self.workspace.clone()
-        {
-            let library = self.library.clone();
-            self.models = Some(Job::start(ctx, move |control| {
-                std::thread::scope(|scope| {
-                    for part in missing.chunks(missing.len().div_ceil(6)) {
-                        let (workspace, library) = (&workspace, &library);
-                        scope.spawn(move || {
-                            for name in part {
-                                if !control.is_cancelled() {
-                                    load_body(workspace, name, library);
-                                }
-                            }
-                        });
-                    }
-                });
-            }));
-        }
-    }
-
-    fn ground_mesh(&self, target: Vec3, range: f32) -> Option<Mesh> {
-        layer(&self.folder)?;
-        let ground = self.ground.as_ref()?.1.as_ref().ok()?;
-        let count = (range / Ground::STEP).ceil() as i32 + 2;
-        let corner = [0, 1]
-            .map(|k| ((target[k * 2] - Ground::START[k]) / Ground::STEP).floor() as i32 - count);
-        let mut mesh = Mesh::default();
-        let mut index = HashMap::new();
-        for z in 0..count * 2 {
-            for x in 0..count * 2 {
-                let (cx, cz) = (corner[0] + x, corner[1] + z);
-                if cx < 0 || cz < 0 {
-                    continue;
-                }
-                let Some(height) = ground.cell(cx as usize, cz as usize) else {
-                    continue;
-                };
-                index.insert((x, z), mesh.points.len() as u32);
-                let side = |dx: usize, dz: usize| {
-                    let other = ground.cell(cx as usize + dx, cz as usize + dz);
-                    other.unwrap_or(height) - height
-                };
-                // der wert gehört zur mitte vom feld
-                mesh.points.push([
-                    Ground::START[0] + (cx as f32 + 0.5) * Ground::STEP,
-                    height,
-                    Ground::START[1] + (cz as f32 + 0.5) * Ground::STEP,
-                ]);
-                let normal = [-side(1, 0), Ground::STEP, -side(0, 1)];
-                mesh.normals.push(math::normalize(normal));
-            }
-        }
-        for (&(x, z), &a) in &index {
-            let next = [(1, 0), (0, 1), (1, 1)].map(|(dx, dz)| index.get(&(x + dx, z + dz)));
-            if let [Some(&b), Some(&c), Some(&d)] = next {
-                mesh.triangles.extend([a, c, b, b, c, d]);
-            }
-        }
-        mesh.color = [0.45, 0.55, 0.38];
-        Some(mesh)
-    }
-
-    fn space(&mut self, ui: &mut Ui) {
-        let (area, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        let painter = ui.painter_at(area);
-        painter.rect_filled(area, 0.0, Color32::from_rgb(120, 150, 180));
-        let modifiers = ui.input(|i| i.modifiers);
-        let size = [
-            area.width().max(1.0) as usize,
-            area.height().max(1.0) as usize,
-        ];
-        let mouse = response.interact_pointer_pos().or(response.hover_pos());
-        let shown: Vec<(Pos2, &Item)> = self
-            .items
-            .iter()
-            .filter(|i| self.is_shown(i))
-            .filter_map(|item| {
-                let mut p = item.position;
-                if let (Drag::Move(way), true) = (&self.drag, self.selected.contains(&item.id)) {
-                    p = std::array::from_fn(|k| p[k] + way[k]);
-                }
-                let [x, y, far] = self.camera.project(size, p)?;
-                let at = area.min + vec2(x, y);
-                (far < self.camera.distance * 4.0 && area.contains(at)).then_some((at, item))
-            })
-            .collect();
-        let hit = mouse.and_then(|mouse| {
-            let near = shown.iter().map(|(at, item)| (at.distance(mouse), item.id));
-            near.filter(|h| h.0 < 14.0)
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-                .map(|h| h.1)
-        });
-        let mut dots = Vec::new();
-        for (at, item) in &shown {
-            let chosen = self.selected.contains(&item.id);
-            let near = Some(item.id) == hit;
-            dots.push((
-                *at,
-                color(&item.name),
-                chosen,
-                (chosen || near).then(|| item.name.clone()),
-            ));
-        }
-        drop(shown);
-        self.space_drag(ui, &response, size, area, hit, modifiers);
-        if response.clicked() {
-            self.click(hit, modifiers.command || modifiers.shift);
-        }
-        self.build_scene(ui.ctx());
-        self.redraw(ui.ctx(), size);
-        if let Some((_, handle)) = &self.drawn {
-            let all = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-            painter.image(handle.id(), area, all, Color32::WHITE);
-        }
-        for (at, color, chosen, name) in dots {
-            painter.circle_filled(at, if chosen { 5.0 } else { 2.5 }, color);
-            if chosen {
-                painter.circle_stroke(at, 7.0, (1.5, Color32::WHITE));
-            }
-            if let Some(name) = name {
-                painter.text(
-                    at + vec2(10.0, 0.0),
-                    egui::Align2::LEFT_CENTER,
-                    name,
-                    egui::FontId::proportional(13.0),
-                    Color32::WHITE,
-                );
-            }
-        }
-        painter.text(
-            area.left_bottom() + vec2(8.0, -8.0),
-            egui::Align2::LEFT_BOTTOM,
-            "Drag an object to move it, with Shift up and down. Right mouse button moves the view.",
-            egui::FontId::proportional(12.0),
-            Color32::WHITE,
-        );
-    }
-
-    fn space_drag(
-        &mut self,
-        ui: &Ui,
-        response: &egui::Response,
-        size: [usize; 2],
-        area: Rect,
-        hit: Option<Id>,
-        modifiers: Modifiers,
-    ) {
-        if response.drag_started_by(egui::PointerButton::Primary)
-            && let Some(id) = hit
-        {
-            if !self.selected.contains(&id) {
-                self.click(Some(id), false);
-            }
-            self.drag = Drag::Move([0.0; 3]);
-        }
-        let Drag::Move(way) = &mut self.drag else {
-            crate::model_view::steer(ui, response, &mut self.camera);
-            return;
-        };
-        let first = self.items.iter().find(|i| self.selected.contains(&i.id));
-        if let (Some(mouse), Some(item)) = (response.interact_pointer_pos(), first) {
-            let old = mouse - response.drag_delta() - area.min;
-            let new = mouse - area.min;
-            if modifiers.shift {
-                let p = std::array::from_fn(|k| item.position[k] + way[k]);
-                if let Some([_, _, far]) = self.camera.project(size, p) {
-                    let scale = 2.0 * far * 0.364 / size[1] as f32;
-                    way[1] -= (new.y - old.y) * scale;
-                }
-            } else {
-                // wo der mausstrahl die waagrechte ebene vom objekt trifft
-                let eye = self.camera.eye();
-                let height = item.position[1] + way[1];
-                let on_plane = |at: Vec2| {
-                    let ray = self.camera.ray(size, at.x, at.y);
-                    let t = (height - eye[1]) / ray[1];
-                    (t > 0.0 && t < 5000.0).then(|| [eye[0] + ray[0] * t, eye[2] + ray[2] * t])
-                };
-                if let (Some(a), Some(b)) = (on_plane(old), on_plane(new)) {
-                    way[0] += b[0] - a[0];
-                    way[2] += b[1] - a[1];
-                }
-            }
-        }
-        if response.drag_stopped()
-            && let Drag::Move(way) = std::mem::replace(&mut self.drag, Drag::Nothing)
-        {
-            self.finish_move(way);
-        }
-    }
-
-    fn redraw(&mut self, ctx: &Context, size: [usize; 2]) {
-        if let Some(result) = self.drawing.as_ref().and_then(Job::poll) {
-            self.drawing = None;
-            if let Ok((pixels, size, camera)) = result {
-                let image = ColorImage::from_rgba_unmultiplied(size, &pixels);
-                let handle = ctx.load_texture("karte3d", image, TextureOptions::LINEAR);
-                self.drawn = Some((camera, handle));
-            }
-        }
-        let current = self
-            .drawn
-            .as_ref()
-            .is_some_and(|d| d.0 == self.camera && d.1.resolution() == size);
-        if current || self.drawing.is_some() {
-            return;
-        }
-        if let Some((_, _, scene)) = &self.scene {
-            let (scene, camera) = (scene.clone(), self.camera);
-            self.drawing = Some(Job::start(ctx, move |_| {
-                let none: &[Levels] = &[];
-                let library = scene.library.lock();
-                let textures = library.as_ref().map_or(none, |l| &l.textures.levels);
-                let pixels = render::draw(&scene.meshes, textures, &camera, size);
-                (pixels, size, camera)
-            }));
         }
     }
 }
@@ -1608,33 +1384,6 @@ fn row(ui: &mut Ui, name: &str, values: &mut Vec3, speed: f64) -> bool {
     done
 }
 
-/// Platzhalter für alles ohne sichtbares Modell
-fn cube(place: &math::Matrix, color: Color32) -> Mesh {
-    let mut mesh = Mesh {
-        color: [color.r(), color.g(), color.b()].map(|c| f32::from(c) / 255.0),
-        ..Mesh::default()
-    };
-    for axis in 0..3 {
-        for side in [-1.0f32, 1.0] {
-            let start = mesh.points.len() as u32;
-            for (a, b) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-                let mut p = [0.0; 3];
-                p[axis] = side * 0.2;
-                p[(axis + 1) % 3] = a * 0.2;
-                p[(axis + 2) % 3] = b * 0.2;
-                // unverzerrt, manche gebiete sind riesig skaliert
-                let origin = [place[0][3], place[1][3], place[2][3]];
-                mesh.points.push(std::array::from_fn(|k| origin[k] + p[k]));
-                let mut normal = [0.0; 3];
-                normal[axis] = side;
-                mesh.normals.push(normal);
-            }
-            mesh.triangles.extend([0, 1, 2, 0, 2, 3].map(|i| start + i));
-        }
-    }
-    mesh
-}
-
 fn map_files(workspace: &Workspace) -> Vec<String> {
     let mut found = Vec::new();
     let mut folders = vec!["Banc".to_owned()];
@@ -1642,7 +1391,10 @@ fn map_files(workspace: &Workspace) -> Vec<String> {
         for entry in workspace.list(&folder).unwrap_or_default() {
             if entry.path.0.ends_with(".bcett.byml.zs") {
                 found.push(entry.path.0);
-            } else if entry.is_container && !entry.path.0.contains('.') {
+            } else if entry.is_container
+                && !entry.path.0.contains('.')
+                && !project::connect::is_merged(&entry.path)
+            {
                 folders.push(entry.path.0);
             }
         }

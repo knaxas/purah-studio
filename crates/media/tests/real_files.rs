@@ -1,4 +1,4 @@
-//! Echte Texturen und Klänge. Braucht PURAH_TEST_DUMPS, sonst übersprungen.
+//! Echte Texturen und Klänge. Ohne PURAH_TEST_DUMPS passiert hier nix.
 use std::{
     collections::BTreeMap,
     fs,
@@ -26,13 +26,18 @@ fn walk(dir: &Path, ending: &str, out: &mut Vec<PathBuf>) {
     }
 }
 
+const VERSIONS: [&str; 5] = ["1.0.0", "1.1.0", "1.1.1", "1.2.0", "1.2.1"];
+
 fn each(ending: &str, count: usize, work: impl Fn(&str, &[u8]) -> Result<(), String> + Sync) {
     let Some(root) = std::env::var_os("PURAH_TEST_DUMPS") else {
         eprintln!("übersprungen: PURAH_TEST_DUMPS ist nicht gesetzt");
         return;
     };
-    for version in ["1.0.0", "1.2.1"] {
+    for version in VERSIONS {
         let romfs = Path::new(&root).join(format!("Dump_{version}/romfs"));
+        if !romfs.is_dir() {
+            continue;
+        }
         let mut files = Vec::new();
         walk(&romfs, ending, &mut files);
         files.sort();
@@ -291,9 +296,13 @@ fn picture_archives_are_written_exactly() {
         eprintln!("übersprungen: PURAH_TEST_DUMPS ist nicht gesetzt");
         return;
     };
-    let mut count = 0;
-    for version in ["1.0.0", "1.2.1"] {
+    let (mut count, mut games) = (0, 0);
+    for version in VERSIONS {
         let romfs = Path::new(&root).join(format!("Dump_{version}/romfs"));
+        if !romfs.is_dir() {
+            continue;
+        }
+        games += 1;
         let game = project::Workspace::open(&romfs, None).unwrap();
         for file in game.list("UI/LayoutArchive").unwrap() {
             if !project::is_archive(&file.path.0) {
@@ -309,7 +318,7 @@ fn picture_archives_are_written_exactly() {
         }
     }
     println!("{count} Archive");
-    assert_eq!(count, 6);
+    assert_eq!(count, games * 3);
 }
 
 /// Rauschabstand in dB
@@ -570,7 +579,7 @@ fn export_images() {
     }
 }
 
-/// Kaputte Dateien müssen eine Meldung geben, nie abstürzen.
+/// Kaputte Dateien sollen meckern und nicht gleich alles abschießen.
 #[test]
 fn damaged_files_never_panic() {
     let tried = AtomicUsize::new(0);

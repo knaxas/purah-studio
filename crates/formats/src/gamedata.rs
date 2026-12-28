@@ -201,26 +201,51 @@ pub fn copy_actor(byml: &mut Byml, from: &str, to: &str) -> Result<usize> {
 /// Objekte auf der Karte merkt sich das Spiel über ihre Nummer, zum Beispiel geöffnete Truhen.
 /// `false`, wenn es beim Vorbild gar nichts zu merken gibt.
 pub fn copy_object(byml: &mut Byml, from: u64, to: u64) -> Result<bool> {
-    let list = byml.root.get_mut("Data");
-    let Some(Node::Array(items)) = list.and_then(|d| d.get_mut("Bool64bitKey")) else {
-        return invalid("This is not a game data list");
-    };
-    let key = |node: &Node| match node.get("Hash") {
-        Some(Node::U64(v)) => *v,
-        Some(Node::S64(v)) => *v as u64,
-        _ => 0,
-    };
-    let Some(old) = items.iter().find(|item| key(item) == from) else {
+    let Some(old) = objects(byml)?.iter().find(|item| object(item) == from) else {
         return Ok(false);
     };
     let mut new = old.clone();
-    let file = save_file(&new);
     if let Some(hash) = new.get_mut("Hash") {
         *hash = Node::U64(to);
     }
-    let at = items.partition_point(|item| key(item) < to);
-    if items.get(at).is_some_and(|item| key(item) == to) {
-        return Ok(true);
+    insert_object(byml, new)?;
+    Ok(true)
+}
+
+/// Wie [`copy_object`], nur ohne Vorbild. 88 vergisst das Spiel beim Blutmond, 80 nie.
+/// `false`, wenn es das Objekt schon gibt.
+pub fn remember_object(byml: &mut Byml, hash: u64, reset: i32) -> Result<bool> {
+    let entry = |name: &str, node| (name.to_owned(), node);
+    let new = Node::Map(vec![
+        entry("Hash", Node::U64(hash)),
+        entry("ResetTypeValue", Node::S32(reset)),
+        entry("SaveFileIndex", Node::S32(0)),
+    ]);
+    insert_object(byml, new)
+}
+
+fn objects(byml: &mut Byml) -> Result<&mut Vec<Node>> {
+    let list = byml.root.get_mut("Data");
+    match list.and_then(|d| d.get_mut("Bool64bitKey")) {
+        Some(Node::Array(items)) => Ok(items),
+        _ => invalid("This is not a game data list"),
+    }
+}
+
+fn object(node: &Node) -> u64 {
+    match node.get("Hash") {
+        Some(Node::U64(v)) => *v,
+        Some(Node::S64(v)) => *v as u64,
+        _ => 0,
+    }
+}
+
+fn insert_object(byml: &mut Byml, new: Node) -> Result<bool> {
+    let items = objects(byml)?;
+    let (hash, file) = (object(&new), save_file(&new));
+    let at = items.partition_point(|item| object(item) < hash);
+    if items.get(at).is_some_and(|item| object(item) == hash) {
+        return Ok(false);
     }
     items.insert(at, new);
     // anders als bei den einfachen werten kommen hier 16 bytes dazu, und der anfang bleibt

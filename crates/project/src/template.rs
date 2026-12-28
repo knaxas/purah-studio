@@ -8,7 +8,7 @@ include!(concat!(env!("OUT_DIR"), "/template.rs"));
 
 const STAMP_FILE: &str = ".stamp";
 
-/// Schrift und Shader der Debug-Anzeige. Im normalen Spiel fehlen sie, mitliefern dürfen wir sie nicht.
+/// Schrift und Shader für Text im Spiel. Im Spiel fehlen die, und mitgeben dürfen wir sie nicht.
 pub const TEXT_FILES: [&str; 6] = [
     "Lib/sead/nvn_font/nvn_font.ntx",
     "Lib/sead/nvn_font/nvn_font_jis1_mipmap.xtx",
@@ -18,7 +18,7 @@ pub const TEXT_FILES: [&str; 6] = [
     "Lib/sead/primitive_renderer/primitive_drawer_nvn_shader.bin",
 ];
 
-/// Legt die eingebaute Vorlage in diesem Ordner ab, falls sie dort fehlt oder alt ist.
+/// Legt die eingebaute Vorlage in den Ordner, wenn sie da fehlt oder alt ist.
 pub fn unpack_template(to: &Path) -> io::Result<()> {
     let stamp = to.join(STAMP_FILE);
     if fs::read_to_string(&stamp).is_ok_and(|s| s == STAMP) {

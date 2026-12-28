@@ -53,7 +53,7 @@ fn walk(folder: &Path, depth: usize, out: &mut BTreeMap<String, Files>) {
     }
 }
 
-/// Durchsucht die angegebenen Ordner und danach die eigenen Analysen des Editors.
+/// Schaut erst in die Ordner, die man angibt, und dann in das, was der Editor selbst analysiert hat.
 pub fn find_data(folders: &[PathBuf], own: &Path) -> BTreeMap<String, Files> {
     let mut out = BTreeMap::new();
     for folder in folders {
@@ -77,7 +77,7 @@ pub struct Row {
     pub offsets: Vec<Option<u32>>,
 }
 
-/// Suche über alle Versionen, gleiche Namen stehen in einer Zeile
+/// Sucht in allen Versionen, gleiche Namen kommen in eine Zeile
 pub fn search_all(versions: &[Version], text: &str, limit: usize) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     let mut known = BTreeMap::new();

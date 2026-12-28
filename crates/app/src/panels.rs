@@ -25,7 +25,7 @@ use crate::{
     tree::{Item, Tree},
 };
 
-/// Was ein Bereich auslösen will, ausgeführt wird es nach dem Zeichnen
+/// Was ein Bereich gern hätte, gemacht wird es erst nach dem Zeichnen
 #[derive(Clone, Debug)]
 pub enum Command {
     Open(Source, Option<(usize, usize)>),
@@ -56,7 +56,7 @@ pub enum Command {
     ReplaceOffsets(u64, Vec<(u32, u32)>),
 }
 
-/// Zwischenstand, in den Hintergrund-Arbeit schreibt und den die Oberfläche anzeigt
+/// Zwischenstand: der Hintergrund schreibt rein, die Oberfläche zeigt ihn an
 pub type Live<T> = Arc<Mutex<Vec<T>>>;
 
 pub fn clickable(ui: &mut Ui, text: RichText) -> bool {
@@ -151,7 +151,9 @@ pub struct GameFiles {
     index: Option<Arc<FileIndex>>,
     indexing: Option<Job<Result<FileIndex, String>>>,
     query: String,
-    results: Vec<usize>,
+    results: Vec<String>,
+    /// Dateien, die es nur im Mod gibt, sonst findet man seine eigenen Sachen nicht
+    own: Option<Vec<String>>,
     searched: String,
     pub search_time: Duration,
     only_changed: bool,
@@ -171,6 +173,7 @@ impl GameFiles {
         self.tree.refresh();
         self.found.refresh();
         self.changed.clear();
+        self.own = None;
     }
 
     /// Zeigt ein Archiv aufgeklappt in den Suchtreffern.
@@ -202,14 +205,14 @@ impl GameFiles {
             .split_whitespace()
             .map(Into::into)
             .collect();
-        let matches = |name: &String| words.iter().all(|w| name.contains(w.as_str()));
-        let found = index.lower.iter().enumerate().filter(|(_, n)| matches(n));
-        self.results = found.map(|(i, _)| i).take(20_000).collect();
+        let matches = |name: &str| words.iter().all(|w| name.contains(w.as_str()));
+        let own = self.own.iter().flatten();
+        let own = own.filter(|n| matches(&n.to_lowercase())).cloned();
+        let found = index.lower.iter().zip(&index.names);
+        let found = found.filter(|(n, _)| matches(n)).map(|(_, n)| n.clone());
+        self.results = own.chain(found).take(20_000).collect();
         self.search_time = start.elapsed();
-        self.results
-            .iter()
-            .map(|i| index.names[*i].clone())
-            .collect()
+        self.results.clone()
     }
 
     pub fn ui(
@@ -270,7 +273,7 @@ impl GameFiles {
             }
         }
         let searching = self.only_changed || !self.query.trim().is_empty();
-        let (index, results) = (&self.index, &self.results);
+        let results = &self.results;
         let (changed, only_changed) = (&self.changed, self.only_changed);
         let query = self.query.to_lowercase();
         let load = |id: &str| {
@@ -287,10 +290,7 @@ impl GameFiles {
                     let fits = |n: &&String| n.to_lowercase().contains(&query);
                     return Ok(changed.iter().filter(fits).map(row).collect());
                 }
-                let names = index
-                    .iter()
-                    .flat_map(|i| results.iter().map(|r| &i.names[*r]));
-                return Ok(names.map(row).collect());
+                return Ok(results.iter().map(row).collect());
             }
             let is_file = is_archive(id) || id.contains("//");
             let entry = |path: GamePath, name: String, is_container, modified| Item {
@@ -359,6 +359,18 @@ impl GameFiles {
                 Ok(Err(e)) => self.message = e,
                 Err(_) => self.message = "Reading the files crashed.".into(),
             }
+            self.own = None;
+        }
+        if self.own.is_none()
+            && let Some(known) = &self.index
+        {
+            let mut own = workspace
+                .overlay
+                .as_ref()
+                .and_then(|o| index(o).ok())
+                .unwrap_or_default();
+            own.retain(|n| known.names.binary_search(n).is_err());
+            self.own = Some(own);
             self.searched.clear();
         }
     }
@@ -735,7 +747,7 @@ impl Output {
         self.started = Some(Instant::now());
     }
 
-    /// Einmalig `true`, wenn gerade ein Bau fertig geworden ist
+    /// Genau einmal `true`, wenn gerade was fertig gebaut wurde
     pub fn poll(&mut self) -> bool {
         let Some(result) = self.job.as_ref().and_then(Job::poll) else {
             return false;

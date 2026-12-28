@@ -171,7 +171,7 @@ const COMPONENTS: &[(&str, &str, &str)] = &[
 
 struct Goal {
     name: &'static str,
-    /// Offset und wo man danach steht
+    /// Welcher Offset, und wo man danach steht
     steps: &'static [(&'static str, &'static str)],
     value: &'static str,
     code: &'static str,

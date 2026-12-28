@@ -33,7 +33,7 @@ pub struct Function {
     pub name: String,
 }
 
-/// Alles, was über eine Spielversion bekannt ist
+/// Alles, was ich über eine Spielversion weiß
 #[derive(Default)]
 pub struct Version {
     pub name: String,
@@ -124,7 +124,7 @@ impl Version {
             .collect()
     }
 
-    /// Dekompilierter Code der Funktion, in der der Offset liegt
+    /// Dekompilierter Code von der Funktion, in der der Offset steckt
     pub fn source(&self, offset: u32) -> Option<String> {
         // kleine sprungbretter stehen nicht im export, der echte code kommt direkt dahinter
         let function = self.function_at(offset).or_else(|| {
@@ -142,7 +142,7 @@ impl Version {
     }
 }
 
-/// Liest beide vorhandenen Formate: `functions.tsv` (mit Shard) und `functions.txt`.
+/// Kann beide Formate lesen: `functions.tsv` (mit Shard) und `functions.txt`.
 fn parse_functions(text: &str) -> Vec<Function> {
     let mut out: Vec<Function> = text
         .lines()

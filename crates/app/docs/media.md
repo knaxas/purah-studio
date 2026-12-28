@@ -32,7 +32,7 @@ Some short sounds only have their beginning in the `.bars.zs` file, the rest is 
 
 ## Fonts and videos
 
-Fonts (`.bfotf`, `.bfttf`) can be replaced with a normal OTF or TTF file. Videos need a finished `.webm` file, the editor doesn't convert them.
+Fonts (`.bfotf`, `.bfttf`) can be replaced with a normal OTF or TTF file. Videos can be replaced with a `.webm` file. For others like `.mp4` you need the free program ffmpeg, the editor then converts them.
 
 ## 3D models
 

@@ -1,134 +1,134 @@
-Every frame and actors	Framework_procCalc	function	0x009dcda4	0x009d1d2c	used	used	void (Framework* self)	The heart of the game. Runs once per frame and updates everything. OnCalc hangs on this one.
-Every frame and actors	ActorMgr_sInstance	data	0x046479e0	0x04722920	used	read	ActorMgr*	Where the game keeps the manager for all actors. Needed for spawning.
-Every frame and actors	ActorMgr_requestCreateAsync	function	0x00a5fdf8	0x00ab92cc	used	read	bool (ActorMgr*, const char** name, const CreateArg&, ...)	Spawns an actor. game::RequestSpawn does the complicated part for you.
-Every frame and actors	ActorBase_forceSetMatrix	function	0x0069a18c	0x006ba86c	used	read	void (ActorBase*, const Mtx34f&, u32 flag)	Teleports an actor. This is what game::SetTransform calls.
-Every frame and actors	BaseProc_requestDelete	function	0x00674ddc	0x0083aa68	used	read	bool (ActorBase*, u32 reason)	Makes an actor disappear. Reason 0 = really gone, 3 = hidden because it's far away, 4 = its area was unloaded.
-Every frame and actors	SceneModule_sInstance	data	0x04663f08	0x04728538	used	read	SceneModule*	The scene that is loaded right now. The way to Link starts here.
-Controller and camera	NinJoyNpadDevice_calc	function	0x029b442c	0x02a267bc	used	read	void (NinJoyNpadDevice* self)	Reads all controllers. OnInput hangs on this one.
-Controller and camera	Inline_CameraCalc	inside	0x00c7de88	0x00cb4478	read	read	x19 = camera, x20 = look-at camera	Right after the game worked out the camera. Position at +0x38, what it looks at at +0x44, up at +0x50.
-Time and weather	WorldMgr_sInstance	data	0x045f4ba8	0x046cdf78	read	read	WorldManagerModule*	The manager for time of day, weather and fog.
-Time and weather	WorldMgr_setWeather	function	0x01da88a4	0x01e0d604	read	read	void (WorldManagerModule*, u32 weather, u32 now)	Changes the weather. The game takes it back after a moment, so call it again for as long as you want it.
-Time and weather	WorldMgr_resetWeather	function	0x01da89b4	0x01e0d714	read	read	void (WorldManagerModule*, u32 now)	Back to the normal weather.
-Time and weather	WorldMgr_setTime	function	0x01da8834	0x01e0d594	read	read	void (float seconds, WorldManagerModule*)	Careful, this freezes the clock. Better write the clock fields, see the chapter about time and weather.
-Time and weather	WorldMgr_setFogDensity	function	0x01edfaf8	0x01f51eb8	read	read	void (float density, float near, float far, WorldManagerModule*, u32 now)	Fog. How thick, where it starts and where it ends.
-Cutscenes, pause and quests	EventMgr_sInstance	data	0x0464a988	0x047258c8	used	read	EventMgr*	The manager for cutscenes and talking.
-Cutscenes, pause and quests	EventMgr_isPlayingEvent	function	0x00f202a8	0x00f14cdc	used	read	bool (EventMgr*, bool strict)	true during a cutscene or while someone talks. This is game::IsEventPlaying.
-Cutscenes, pause and quests	Event_requestByName	function	0x0154c478	0x01579028	read	read	bool (EventTrigger component, const char** name)	Starts an event by its name. Everything that says "play this scene" goes through here.
-Cutscenes, pause and quests	Event_mayStart	function	0x00e84718	0x00ea6ed8	read	read	u64 (?, request)	Asks if an event may start right now. 0 means some part of the game is against it.
-Cutscenes, pause and quests	PauseMgr_sInstance	data	0x04664058	0x04728688	read	read	PauseMgr*	Keeps a list of everything that wants the game to pause.
-Cutscenes, pause and quests	PauseMgr_requestPause	function	0x01092294	0x0102361c	read	read	(u32 hash)	Asks for a pause. Give it back with Pause_release or the game stays paused.
-Cutscenes, pause and quests	Pause_release	function	0x00f56800	0x00f48498	read	read	bool (u32 hash)	Ends a pause you asked for.
-Cutscenes, pause and quests	PauseMgr_isTargetPaused	function	0x008d3980		read		bool (u32 hash)	Is this part of the game paused?
-Cutscenes, pause and quests	QuestMgr_got	data	0x045597e8	0x04630008	read	read	QuestMgr**	Leads to the quest manager.
-Cutscenes, pause and quests	Quest_setStep	function	0x014aa794	0x014d3c24	read	read	bool (QuestMgr*, u32 quest, u32 step, bool show, bool finish goals, bool force)	Puts a quest on a certain step. Can start scenes and move Link, so test it with a save you don't need.
-Hearts, hits and death	Hit_collect	function	0x00650fcc	0x0064bdf4	read	read	(damage data, context)	Collects everything that hit an actor in this frame.
-Hearts, hits and death	Hit_add	function	0x0095d4e4	0x009e8454	read	read	(damage data, context, hit*)	Adds one full hit. Every hit in the game ends up here.
-Hearts, hits and death	Hit_applyArmor	function	0x0095cee4	0x009e8398	read	read	(damage data, hit*)	Takes the armor off the damage. At least 1 always stays.
-Hearts, hits and death	Hit_LinkVtableGot	data	0x045579b0	0x0462e110	read	read	pointer	Needed when you build a hit yourself and nobody is the attacker.
-Hearts, hits and death	Death_request	function	0x006512a0	0x0064cc14	read	read	(death component, u32 reason, u32 sub reason, 0)	Kills an actor properly. Reason 8 is an explosion, 16 means no hearts left. Fairies still save Link.
-Hearts, hits and death	Chem_RequestLightning	function	0x0153d1dc	0x015694c4	read	read	void (chemical component**, u32 type = 2)	Lightning strikes this actor.
-Hearts, hits and death	Chem_RequestIgnite	function	0x00982b8c	0x00a070f4	read	read	void (chemical component*, u32 type = 2, s32 shape = -1)	Sets this actor on fire.
-Link	PlayerComp_setLinearVelocity	function	0x015ebbfc	0x01621cbc	read	read	void (player component*, const Vec3f* speed, u64 0)	Gives Link a push. With a high y he flies up.
-Link	Player_playAS	function	0x00ba6b84	0x00bf82b4	read	read	(player component*, u32 track, const char** name, u32 0xf, u32 0)	Plays an animation on Link.
-Link	Glide_enter	function	0x01d0c8dc	0x01d6e54c	read	read	void (AI node*)	Runs when Link opens the paraglider.
-Link	Glide_leave	function	0x01d0d624	0x01d6f2a0	read	read	void (AI node*)	Runs when he puts it away.
-Link	Msg_Send	function	0x0157d190	0x015ab9bc	read	read	(message*, receiver id, ?, payload*)	Sends a message to an actor. The game uses this to throw Link back when he falls into the abyss.
-Weapons and armor	Equip_createDynamic	function	0x010c48a0	0x00d40ea4	read	read	see the AI node OneShotEquipmentUserRequestCreateDynamicEquipment	Puts a weapon, bow or shield into someone's hands.
-Weapons and armor	Equip_changeState	function	0x00fabc50	0x00fa905c	read	read	(EquipmentUser*, slot, state)	Draw or put away. State 1 = in the hand, 2 = on the back.
-Weapons and armor	Equip_removeDynamic	function	0x00dbbd40	0x00f7d3e8	read	read	(EquipmentUser*, slot, ...)	Takes a weapon, bow or shield away.
-Weapons and armor	Equip_createStatic	function	0x015626e4	0x01590564	used	unsure	(EquipmentUser*, const char** name, s32 -1, bool, bool)	Puts on armor. The slot comes from the end of the name: _Head, _Upper or _Lower.
-Weapons and armor	Equip_createInSlot	function	0x010c20a0	0x0067d1a4	used	unsure	(EquipmentUser*, s32 slot, const char** name, s32 -1, bool, bool)	The same, but you choose the slot.
-Weapons and armor	Equip_createInSlotImpl	function	0x010c250c	0x006a2c14	read	unsure	(EquipmentUser*, u32 slot, const char** name, s32 color, bool, bool)	The inner part of it, with the dye color.
-Weapons and armor	Equip_removeStatic	function	0x00d423d4	0x013444ac	read	read	(EquipmentUser*, u32 slot, bool)	Takes armor off.
-Weapons and armor	EquipUser_RequestDrop	function	0x013211c8	0x01342dac	read	read	(EquipmentUser*, params*, u32 slot, bool, bool, bool)	Drops a weapon on the ground.
-Weapons and armor	Equip_exType	function	0x0153e7cc	0x0156a9a0	read	read	u32 (weapon component**)	Which bonus a weapon has. 1 = attack up, 2 = attack up+.
-Weapons and armor	Equip_exValue	function	0x0153e7e8	0x0156a9bc	read	read	s32 (weapon component**)	How big that bonus is.
-Weapons and armor	Shootable_setState	function	0x00f1bc8c		used		(shootable component*, state, 0)	State of an arrow or projectile. 2 = shoot, 3 = stuck.
-Bag and items	PouchMgr_got	data	0x0455db58	0x04630020	read	read	PouchMgr**	Leads to Link's bag.
-Bag and items	Pouch_add	function	0x00c93dc0	0x00ce0eec	read	read	see the AI node OneShotAddOrRemovePouchContent	Puts an item into the bag. One argument more in 1.2.1.
-Bag and items	Pouch_equip	function	0x01a15c78	0x01a60b0c	read	read	(PouchMgr*, category, place, bag or -1)	Equips something from the bag.
-Bag and items	Pouch_change	function	0x01a21f98	0x01a6bba0	read	read	(PouchMgr*, bag)	Switches between two bags. 0 = the normal one, 1 = the empty one the proving grounds shrines use.
-Bag and items	Pouch_clear	function	0x00dd83a4	0x00dd6410	read	read	(PouchMgr*, bag)	Empties a bag. Really empties it, so don't save afterwards.
-Bag and items	Item_pickUp	function	0x00678908	0x006677cc	read	read	u32 (component*, bool, bool, bool)	Link picks something up. 1 = it's in the bag now.
-Bag and items	PouchTag_type	function	0x01a1f954	0x01a69174	read	read	() -> type	Tells if an actor came out of the bag.
-Bag and items	Recipe_add	function	0x01a17d2c	0x01a613e0	read	read	(cooking result*)	Writes a recipe into the recipe book.
-Save data	Gmd_sInstance	data	0x04646c60	0x04721b98	read	read	GameDataMgr*	All values of the save file: rupees, opened shrines, quest flags.
-Save data	Gmd_getBool	function	0x01189d4c	0x011a87bc	read	read	bool (GameDataMgr*, u8* out, u32 hash)	Reads a yes/no value. The hash is murmur3 of the value's name.
-Save data	Gmd_setBool	function	0x00a02aec	0x00b20a48	unsure	unsure	(GameDataMgr*, bool value, u32 hash)	Writes a yes/no value.
-Save data	Gmd_setBool64bitKey	function	0x013dca7c	0x01406498	unsure	unsure	(GameDataMgr*, bool value, u64 key)	Yes/no for a single object in the world, like an opened chest.
-Save data	Gmd_getInt	function	0x01057a08	0x00f39b90	read	read	bool (GameDataMgr*, s32* out, u32 hash)	Reads a whole number.
-Save data	Gmd_setInt	function	0x00b90968	0x00b51b08	read	read	(GameDataMgr*, s32 value, u32 hash)	Writes a whole number. It arrives a few frames later, reading it right away gives you the old one.
-Save data	Gmd_getEnum	function	0x011d8d0c	0x011f4d88	read	read	bool (GameDataMgr*, u32* out, u32 hash)	Reads a value that is one of several names.
-Save data	Gmd_setEnum	function	0x0193f8c0	0x00d451b0	read	read	(GameDataMgr*, u32 value hash, u32 hash)	Writes one of those.
-Save data	Gmd_setString16	function	0x01952e78	0x0199ca58	read	read	(GameDataMgr*, const char** value, u32 hash)	Writes a short text.
-Save data	Gmd_getStruct	function	0x00de5ce0	0x00ddbb04	read	read	bool (GameDataMgr*, key*, u32 hash)	Finds a group of values.
-Save data	Gmd_getStructEnum	function	0x00f2e408	0x00f1cdb0	read	read	bool (GameDataMgr*, u32* out, key*, u32 field)	Reads a value inside a group.
-Save data	Gmd_setStructEnum	function	0x00820bfc	0x0080f2f0	read	read	(GameDataMgr*, u32 value hash, key*, u32 field)	Writes a value inside a group.
-Save data	AutoSave_Request	function	0x0106b98c	0x0103e84c	read	read	(AutoSaveMgr*, 4)	Asks for an autosave.
-Save data	AutoSave_MgrGet	function	0x0111100c	0x01139bc0	read	read	(table*, 10) -> AutoSaveMgr*	Gets the manager for it.
-Save data	AutoSave_Node	node	0x01e1503c	0x01e810a8	read	read	OneShotAutoSaveMgrRequestAutoSave	The AI node that does both.
-Text and boxes on the screen	agl_InitDebugDrawers	function	0x00ea6834	0x00a92964	used	read	(Heap*, create args&)	Sets up the debug font. Not used by the normal game, our template wakes it up.
-Text and boxes on the screen	Inline_InitDebugDrawersCall	inside	0x00ea5118	0x00a9123c	used	read	x1 = create args	The place in the boot code where it would be called.
-Text and boxes on the screen	Inline_StealHeap	inside	0x008111a8	0x007f61d0	used	read	x19 = heap (x22 in 1.2.1)	Here we borrow a piece of memory while the game boots.
-Text and boxes on the screen	Inline_DrawLayerDebugCheck	inside	0x00857f28	0x00818340	used	read	x21 = layer	The check that keeps debug drawing switched off.
-Text and boxes on the screen	Layer_drawDebugInfo	function	0x00858998	0x0081911c	used	read	void (Layer*, RenderInfo&)	Draws debug text on a layer. OnDraw hangs on this one.
-Text and boxes on the screen	TextWriter_ctor	function	0x0108ed1c	0x010ad510	used	read	(TextWriter*, DrawContext*, Viewport*)	Makes a pen for text.
-Text and boxes on the screen	TextWriter_dtor	function	0x029bc880	0x02a2ea50	used	read	(TextWriter*)	Puts the pen away.
-Text and boxes on the screen	TextWriter_setupGraphics	function	0x0184c778	0x01888e6c	used	read	(DrawContext*)	Prepares the graphics chip for text.
-Text and boxes on the screen	TextWriter_setCursorTopLeft	function	0x0108ecd8	0x010ad4cc	used	read	(TextWriter*, const Vec2f&)	Where to write.
-Text and boxes on the screen	TextWriter_printf	function	0x0184c9e0	0x018890d4	used	read	(TextWriter*, const char* format, ...)	Writes the text.
-Text and boxes on the screen	DebugFont_getCharWidth	function	0x029b69f4	0x02a28bcc	used	used	int (font*, char16_t)	How wide a letter is. Normally 8, or 16 for special letters.
-Text and boxes on the screen	Inline_DebugFontAdvance	inside	0x0214bd98	0x021c07f8	used	used	w9 = position	Inside the text loop, right after moving on to the next letter.
-Text and boxes on the screen	PrimDrawer_begin	function	0x021f74f8	0x022707c8	used	read	(PrimitiveDrawer*)	Start drawing shapes.
-Text and boxes on the screen	PrimDrawer_end	function	0x021f7520	0x022707f0	used	read	(PrimitiveDrawer*)	Done with shapes.
-Text and boxes on the screen	PrimDrawer_drawQuad	function	0x021f7608	0x022708d8	used	read	(PrimitiveDrawer*, const Color4f&, const Color4f&)	Draws a filled box with two colors. Too many per frame and some go missing.
-Text and boxes on the screen	PrimDrawer_setDrawCtx	function	0x021f74f0	0x022707c0	used	read	(PrimitiveDrawer*, DrawContext*)	Tells it where to draw.
-Text and boxes on the screen	PrimRendererBackend_got	data	0x04566488	0x0463cd48	used	read	pointer	The part that really draws the shapes.
-Menus	Ui_SetPaneText	function	0x00b90810	0x00b519b0	used	read	(layout*, "Pane/Path", message*, true, 0)	Writes your own text into a menu.
-Menus	Ui_SetTextCore	function	0x00997ea0	0x0093b9f4	read	read	(layout*, text box*, name, message*, ...)	All menu texts end up here.
-Menus	Ui_MsgGet	function	0x00b907a0	0x00b51940	used	read	(message* out, const char** file, label*, bool)	Gets a text from the message files.
-Menus	Ui_FindPane	function	0x006f6f68	0x007012ec	used	read	pane* (layout*, name)	Finds a part of a menu by its name.
-Menus	Ui_SetFocus	function	0x01216c38	0x012338b0	used	read	(screen, button)	Moves the selection to a button.
-Menus	Ui_ScreenBaseDtor	function	0x01068fd0	0x0107f714	read	read	(screen*)	Runs whenever a menu screen is closed.
-Menus	Swkbd_AllocatorGot	data	0x045602d8	0x04636ae0	used	read	allocator**	Memory for the on-screen keyboard.
-Menus	Title_Init	function	0x01ada544	0x01b2a13c	read	read	(title screen*, heap*)	Builds the buttons of the title screen.
-Menus	Title_OnFocus	function	0x01ada6c0	0x01b2a2b8	read	read	(title screen*, button*)	Runs when another button on the title screen is selected.
-Options menu	Opt_ScreenCreateRows	function	0x01ad7a78	0x01b27584	used	read	(screen*)	Builds the rows of the options menu. Start here if you want your own option.
-Options menu	Opt_ScreenLayout	function	0x01ad8208	0x01b27d34	used	read	(screen*)	Puts the rows in their places.
-Options menu	Opt_ScreenUpdate	function	0x01ad88cc	0x01b283f8	used	read	(screen*)	Runs while the menu is open, handles left, right and scrolling.
-Options menu	Opt_ScreenOpen	function	0x01ad85a4	0x01b280d0	used	read	(screen*)	Runs when the menu opens.
-Options menu	Opt_ScreenSync	function	0x01981214	0x019ccda0	used	read	(screen*)	Shows the saved values in the rows.
-Options menu	Opt_ScreenOnFocus	function	0x01ad9078	0x01b28ba4	used	read	(screen*, button*)	Another row is selected, changes the text at the bottom.
-Options menu	Opt_ScreenDecide	function	0x01ad921c	0x01b28d48	used	read	(screen*, button*)	A was pressed on a row.
-Options menu	Opt_ScreenDtor	function	0x01ad79ec	0x01b274f8	used	read	(screen*)	The menu is closed.
-Options menu	Opt_ListCount	function	0x01a06840	0x01a50f68	used	read	() -> count	How many options there are.
-Options menu	Opt_ListGet	function	0x01a068cc	0x01a50ff4	used	read	(index) -> option*	Gets one of them.
-Options menu	Opt_ListFind	function	0x01a85d24	0x01ad3108	used	read	(id) -> option*	Gets one by its number.
-Options menu	Opt_ToggleSetup	function	0x01a862e4	0x01ad36f0	used	read	(row*, ...)	Prepares an on/off row.
-Options menu	Opt_ToggleDecide	function	0x01a86420	0x01ad382c	used	read	(row*, ...)	Switches it.
-Options menu	Opt_ToggleButton	function	0x01a863e4	0x01ad37f0	used	read	(row*) -> button*	Its button.
-Options menu	Opt_SelectSetup	function	0x01a85b3c	0x01ad2f20	used	read	(row*, ...)	Prepares a row with several choices.
-Options menu	Opt_SelectChange	function	0x01a8604c	0x01ad3430	used	read	(row*, direction)	Left or right was pressed on it.
-Options menu	Opt_SelectDecide	function	0x01a85e4c	0x01ad3230	used	read	(row*, ...)	A was pressed on it.
-Options menu	Opt_SelectButton	function	0x01a85e40	0x01ad3224	used	read	(row*) -> button*	Its button.
-Options menu	Opt_SelectValueText	function	0x01a85d84	0x01ad3168	used	read	(row*, ...)	Writes the chosen value.
-Options menu	Opt_ArrowSetOff	function	0x01a85d64	0x01ad3148	used	read	(arrow*)	Greys out an arrow.
-Options menu	Opt_ArrowPulse	function	0x01a861f8	0x01ad3604	used	read	(arrow*)	The little bounce of the arrow.
-Options menu	Opt_ButtonRowButton	function	0x01a857d0	0x01ad2bd4	used	read	(row*) -> button*	The button of a row that only has a button.
-Options menu	Opt_ButtonSetCheck	function	0x01a857a0	0x01ad2ba4	used	read	(button*, bool)	Sets the check mark.
-Models and physics	ModelUnit_vtable	data	0x044ea7c0	0x045c0570	used	read	vtable	Lets you check that something really is a model before you touch its bones.
-Models and physics	Unit_setBoneLocalScale	function	0x029ce860	0x02a40ec8	used	read	(model unit*, const Mtx34f&, const Vec3f& scale, s32 bone)	Moves and scales one bone. Big heads, tiny arms, that kind of thing.
-Models and physics	Unit_setBoneLocal	function	0x029ce8ec	0x02a40f54	used	read	(model unit*, const Mtx34f&, s32 bone)	Moves one bone.
-Models and physics	Unit_getBoneLocal	function	0x029ce9a4	0x02a4100c	used	used	(model unit*, Mtx34f& out, Vec3f& scale out, s32 bone)	Reads where a bone is.
-Models and physics	Body_setMotionType	function	0x00cb0934	0x00e8be30	read	read	(body*, u32 type)	0 = falls and rolls, 1 = stays where you put it, 2 = fixed. Don't call it every frame.
-Models and physics	Physics_bodyByPart	function	0x0065e8e8	0x00656be0	read	read	body* (controller*, u32 part)	Gets the physics body of a part.
-Models and physics	Body_getConstraints	function	0x0098131c	0x006aaed4	read	read	(body*, list*)	Everything this body is glued to.
-Models and physics	Constraint_remove	function	0x00e152e0	0x00e4c930	read	read	(constraint*)	Breaks one glue spot, like shaking something loose with Ultrahand.
-Models and physics	Special_attach	function	0x01619710	0x0165175c	read	read	(ultrahand component*, u32 part, other body*, Mtx* A, Mtx* B)	Glues two things together, like Ultrahand does.
-AI nodes	Node_setVisible	node	0x028dc8d4	0x0294c3c4	read	read	OneShotModelSetVisible: IsVisible	Makes an actor invisible or visible again.
-AI nodes	Node_setSenses	node	0x01e763ac	0x01ee5c40	read	read	OneShotPerceptionSetEnableOrDisable: emitter, receiver, enable	Can enemies see and hear this one? Switched off for Link they ignore him. Repeat it every second.
-AI nodes	Node_setCollision	node	0x01158478	0x01eea7d4	read	read	OneShotPhysicsChangeCollisionModeAll: mode, only ground	Mode 1 = walk through everything. With "only ground" you don't sink into the floor.
-AI nodes	Node_playAS	node	0x01e1100c	0x01e7cdf8	read	read	OneShotASPlay: command, speed, partial, ignore same	Plays an animation on any actor.
-AI nodes	Node_moveBody	node	0x012054f8	0x012209fc	read	read	ExecutePhysicsRigidBodySetVelocityToMove: matrix**, body**	Moves something with physics instead of teleporting it.
-AI nodes	Node_logicGetBool	node	0x02005908	0x02077f48	read	read	QueryLogicGetBool: id, name, result	Asks if a switch or door signal is on.
-AI nodes	Logic_getBool	function	0x007a6b44	0x008ce360	read	read	bool (logic component*, u32 id, 1)	What the node above calls.
+Every frame and actors	Framework_procCalc	function	0x009dcda4	0x00a39e64	0x0092b948	0x0093e450	0x009d1d2c	used	used	used	used	used	void (Framework* self)	The heart of the game. Runs once per frame and updates everything. OnCalc hangs on this one.
+Every frame and actors	ActorMgr_sInstance	data	0x046479e0	0x04725040	0x0472cf60	0x047138a0	0x04722920	used	used	used	used	used	ActorMgr*	Where the game keeps the manager for all actors. Needed for spawning.
+Every frame and actors	ActorMgr_requestCreateAsync	function	0x00a5fdf8	0x00bde0ac	0x00bc6b08	0x00b6574c	0x00ab92cc	used	used	used	used	used	bool (ActorMgr*, const char** name, const CreateArg&, ...)	Spawns an actor. game::RequestSpawn does the complicated part for you.
+Every frame and actors	ActorBase_forceSetMatrix	function	0x0069a18c	0x0070e204	0x009e20d0	0x006b3cd0	0x006ba86c	used	used	used	used	used	void (ActorBase*, const Mtx34f&, u32 flag)	Teleports an actor. This is what game::SetTransform calls.
+Every frame and actors	BaseProc_requestDelete	function	0x00674ddc	0x007e0a74	0x00731548	0x007f9da8	0x0083aa68	used	used	used	used	used	bool (ActorBase*, u32 reason)	Makes an actor disappear. Reason 0 = really gone, 3 = hidden because it's far away, 4 = its area was unloaded.
+Every frame and actors	SceneModule_sInstance	data	0x04663f08	0x0472ac58	0x04732b78	0x047194b8	0x04728538	used	used	used	used	used	SceneModule*	The scene that is loaded right now. The way to Link starts here.
+Controller and camera	NinJoyNpadDevice_calc	function	0x029b442c	0x02a2c49c	0x02a341dc	0x02a1744c	0x02a267bc	used	used	used	used	used	void (NinJoyNpadDevice* self)	Reads all controllers. OnInput hangs on this one.
+Controller and camera	Inline_CameraCalc	inside	0x00c7de88	0x00cdb898	0x00ce39a4	0x00cb41c8	0x00cb4478	used	used	used	used	used	x19 = camera, x20 = look-at camera	Right after the game worked out the camera. Position at +0x38, what it looks at at +0x44, up at +0x50.
+Time and weather	WorldMgr_sInstance	data	0x045f4ba8	0x046d06f8	0x046d8628	0x046bef00	0x046cdf78	used	used	used	used	used	WorldManagerModule*	The manager for time of day, weather and fog.
+Time and weather	WorldMgr_setWeather	function	0x01da88a4	0x01e18f38	0x01e16008	0x01e01780	0x01e0d604	used	used	used	used	used	void (WorldManagerModule*, u32 weather, u32 now)	Changes the weather. The game takes it back after a moment, so call it again for as long as you want it.
+Time and weather	WorldMgr_resetWeather	function	0x01da89b4	0x01e19048	0x01e16118	0x01e01890	0x01e0d714	used	used	used	used	used	void (WorldManagerModule*, u32 now)	Back to the normal weather.
+Time and weather	WorldMgr_setTime	function	0x01da8834	0x01e18ec8	0x01e15f98	0x01e01710	0x01e0d594	read	read	read	read	read	void (float seconds, WorldManagerModule*)	Careful, this freezes the clock. Better write the clock fields, see the chapter about time and weather.
+Time and weather	WorldMgr_setFogDensity	function	0x01edfaf8	0x01f5d164	0x01f5ada4	0x01f45d70	0x01f51eb8	read	read	read	read	read	void (float density, float near, float far, WorldManagerModule*, u32 now)	Fog. How thick, where it starts and where it ends.
+Cutscenes, pause and quests	EventMgr_sInstance	data	0x0464a988	0x04727fe8	0x0472ff08	0x04716848	0x047258c8	used	used	used	used	used	EventMgr*	The manager for cutscenes and talking.
+Cutscenes, pause and quests	EventMgr_isPlayingEvent	function	0x00f202a8	0x00f3851c	0x00f35f0c	0x00f2d4a8	0x00f14cdc	used	used	used	used	used	bool (EventMgr*, bool strict)	true during a cutscene or while someone talks. This is game::IsEventPlaying.
+Cutscenes, pause and quests	Event_requestByName	function	0x0154c478	0x0158ccc0	0x0158edf0	0x0156c4c4	0x01579028	read	read	read	read	read	bool (EventTrigger component, const char** name)	Starts an event by its name. Everything that says "play this scene" goes through here.
+Cutscenes, pause and quests	Event_mayStart	function	0x00e84718	0x00ec751c	0x00e2f08c	0x00eec608	0x00ea6ed8	read	read	read	read	read	u64 (?, request)	Asks if an event may start right now. 0 means some part of the game is against it.
+Cutscenes, pause and quests	PauseMgr_sInstance	data	0x04664058	0x0472ada8	0x04732cc8	0x04719608	0x04728688	used	used	used	used	used	PauseMgr*	Keeps a list of everything that wants the game to pause.
+Cutscenes, pause and quests	PauseMgr_requestPause	function	0x01092294	0x0104fdf8	0x0104f1f0	0x01038fdc	0x0102361c	read	read	read	read	read	(u32 hash)	Asks for a pause. Give it back with Pause_release or the game stays paused.
+Cutscenes, pause and quests	Pause_release	function	0x00f56800	0x00f832d0	0x00f88e7c	0x00f6c508	0x00f48498	read	read	read	read	read	bool (u32 hash)	Ends a pause you asked for.
+Cutscenes, pause and quests	PauseMgr_isTargetPaused	function	0x008d3980	0x008fe918	0x007eb6ac	0x00885c48	0x008ef280	read	read	read	read	read	bool (u32 hash)	Is this part of the game paused?
+Cutscenes, pause and quests	QuestMgr_got	data	0x045597e8	0x046328f8	0x0463a840	0x04621010	0x04630008	read	read	read	read	read	QuestMgr**	Leads to the quest manager.
+Cutscenes, pause and quests	Quest_setStep	function	0x014aa794	0x014e84d4	0x014ea5f4	0x014c85a4	0x014d3c24	read	read	read	read	read	bool (QuestMgr*, u32 quest, u32 step, bool show, bool finish goals, bool force)	Puts a quest on a certain step. Can start scenes and move Link, so test it with a save you don't need.
+Hearts, hits and death	Hit_collect	function	0x00650fcc	0x006aae90	0x0099543c	0x00667d70	0x0064bdf4	read	read	read	read	read	(damage data, context)	Collects everything that hit an actor in this frame.
+Hearts, hits and death	Hit_add	function	0x0095d4e4	0x007ec95c	0x0073c8d4	0x00953350	0x009e8454	read	read	read	read	read	(damage data, context, hit*)	Adds one full hit. Every hit in the game ends up here.
+Hearts, hits and death	Hit_applyArmor	function	0x0095cee4	0x007ec8a0	0x0073c654	0x00953294	0x009e8398	read	read	read	read	read	(damage data, hit*)	Takes the armor off the damage. At least 1 always stays.
+Hearts, hits and death	Hit_LinkVtableGot	data	0x045579b0	0x046309f8	0x04638938	0x0461f120	0x0462e110	read	read	read	read	read	pointer	Needed when you build a hit yourself and nobody is the attacker.
+Hearts, hits and death	Death_request	function	0x006512a0	0x006aba54	0x00995eb4	0x006687f4	0x0064cc14	read	read	read	read	read	(death component, u32 reason, u32 sub reason, 0)	Kills an actor properly. Reason 8 is an explosion, 16 means no hearts left. Fairies still save Link.
+Hearts, hits and death	Chem_RequestLightning	function	0x0153d1dc	0x0157d00c	0x0157f0d8	0x0155ca08	0x015694c4	read	read	read	read	read	void (chemical component**, u32 type = 2)	Lightning strikes this actor.
+Hearts, hits and death	Chem_RequestIgnite	function	0x00982b8c	0x0081340c	0x0075f6a4	0x00970d38	0x00a070f4	read	read	read	read	read	void (chemical component*, u32 type = 2, s32 shape = -1)	Sets this actor on fire.
+Link	PlayerComp_setLinearVelocity	function	0x015ebbfc	0x0163066c	0x0163523c	0x01613b3c	0x01621cbc	used	used	used	used	used	void (player component*, const Vec3f* speed, u64 0)	Gives Link a push. With a high y he flies up. Only works in the air, so lift him half a meter first.
+Link	Player_playAS	function	0x00ba6b84	0x00bf4834	0x00bf3e34	0x00ba16d4	0x00bf82b4	read	read	read	read	read	(player component*, u32 track, const char** name, u32 0xf, u32 0)	Plays an animation on Link.
+Link	Glide_enter	function	0x01d0c8dc	0x01d7b6e8	0x01d76118	0x01d6209c	0x01d6e54c	read	read	read	read	read	void (AI node*)	Runs when Link opens the paraglider.
+Link	Glide_leave	function	0x01d0d624	0x01d7c440	0x01d76e70	0x01d62df4	0x01d6f2a0	read	read	read	read	read	void (AI node*)	Runs when he puts it away.
+Link	Msg_Send	function	0x0157d190	0x015bc0a4	0x015c10cc	0x0159e74c	0x015ab9bc	read	read	read	read	read	(message*, receiver id, ?, payload*)	Sends a message to an actor. The game uses this to throw Link back when he falls into the abyss.
+Weapons and armor	Equip_createDynamic	function	0x010c48a0	0x00c73568	0x00c84034	0x00c75684	0x00d40ea4	read	read	read	read	read	see the AI node OneShotEquipmentUserRequestCreateDynamicEquipment	Puts a weapon, bow or shield into someone's hands.
+Weapons and armor	Equip_changeState	function	0x00fabc50	0x00fdcd00	0x00fd76c0	0x00fc7c84	0x00fa905c	read	read	read	read	read	(EquipmentUser*, slot, state)	Draw or put away. State 1 = in the hand, 2 = on the back.
+Weapons and armor	Equip_removeDynamic	function	0x00dbbd40	0x00d74f90	0x00de1518	0x00db29fc	0x00f7d3e8	read	read	read	read	read	(EquipmentUser*, slot, ...)	Takes a weapon, bow or shield away.
+Weapons and armor	Equip_createStatic	function	0x015626e4	0x015a3870	0x015a5d60	0x015832bc	0x01590564	used	unsure	unsure	unsure	unsure	(EquipmentUser*, const char** name, s32 -1, bool, bool)	Puts on armor. The slot comes from the end of the name: _Head, _Upper or _Lower.
+Weapons and armor	Equip_createInSlot	function	0x010c20a0	0x006f80d8	0x009cec2c	0x0069cf94	0x0067d1a4	used	unsure	unsure	unsure	unsure	(EquipmentUser*, s32 slot, const char** name, s32 -1, bool, bool)	The same, but you choose the slot.
+Weapons and armor	Equip_createInSlotImpl	function	0x010c250c	0x0070eea4	0x009faa5c	0x006c8058	0x006a2c14	read	unsure	unsure	unsure	unsure	(EquipmentUser*, u32 slot, const char** name, s32 color, bool, bool)	The inner part of it, with the dye color.
+Weapons and armor	Equip_removeStatic	function	0x00d423d4	0x0135c970	0x0135e890	0x0133ed00	0x013444ac	read	read	read	read	read	(EquipmentUser*, u32 slot, bool)	Takes armor off.
+Weapons and armor	EquipUser_RequestDrop	function	0x013211c8	0x0135b278	0x0135d198	0x0133d6a0	0x01342dac	read	read	read	read	read	(EquipmentUser*, params*, u32 slot, bool, bool, bool)	Drops a weapon on the ground.
+Weapons and armor	Equip_exType	function	0x0153e7cc	0x0157e754	0x015807b0	0x0155e10c	0x0156a9a0	read	read	read	read	read	u32 (weapon component**)	Which bonus a weapon has. 1 = attack up, 2 = attack up+.
+Weapons and armor	Equip_exValue	function	0x0153e7e8	0x0157e770	0x015807cc	0x0155e128	0x0156a9bc	read	read	read	read	read	s32 (weapon component**)	How big that bonus is.
+Weapons and armor	Shootable_setState	function	0x00f1bc8c	0x00f382b0	0x00f35ca0	0x00f2701c	0x00f0f2cc	used	read	read	read	read	(shootable component*, state, 0)	State of an arrow or projectile. 2 = shoot, 3 = stuck.
+Bag and items	PouchMgr_got	data	0x0455db58	0x04632910	0x0463a858	0x04621028	0x04630020	read	read	read	read	read	PouchMgr**	Leads to Link's bag.
+Bag and items	Pouch_add	function	0x00c93dc0	0x00cfbff0	0x00c97a50	0x00bf8b30	0x00ce0eec	read	read	read	read	read	see the AI node OneShotAddOrRemovePouchContent	Puts an item into the bag. One argument more in 1.2.1.
+Bag and items	Pouch_equip	function	0x01a15c78	0x01a6f860	0x01a6d16c	0x01a5570c	0x01a60b0c	read	read	read	read	read	(PouchMgr*, category, place, bag or -1)	Equips something from the bag.
+Bag and items	Pouch_change	function	0x01a21f98	0x01a7a730	0x01a7803c	0x01a60818	0x01a6bba0	read	read	read	read	read	(PouchMgr*, bag)	Switches between two bags. 0 = the normal one, 1 = the empty one the proving grounds shrines use.
+Bag and items	Pouch_clear	function	0x00dd83a4	0x00e0de04	0x00e0a6b4	0x00df2a74	0x00dd6410	read	read	read	read	read	(PouchMgr*, bag)	Empties a bag. Really empties it, so don't save afterwards.
+Bag and items	Item_pickUp	function	0x00678908	0x006d4fd0	0x009bdb70	0x0068f0cc	0x006677cc	read	read	read	read	read	u32 (component*, bool, bool, bool)	Link picks something up. 1 = it's in the bag now.
+Bag and items	PouchTag_type	function	0x01a1f954	0x01a77d00	0x01a7560c	0x01a5dde8	0x01a69174	read	read	read	read	read	() -> type	Tells if an actor came out of the bag.
+Bag and items	Recipe_add	function	0x01a17d2c	0x01a700b4	0x01a6d9c0	0x01a5605c	0x01a613e0	read	read	read	read	read	(cooking result*)	Writes a recipe into the recipe book.
+Save data	Gmd_sInstance	data	0x04646c60	0x047242b8	0x0472c1d8	0x04712b18	0x04721b98	used	used	used	used	used	GameDataMgr*	All values of the save file: rupees, opened shrines, quest flags.
+Save data	Gmd_getBool	function	0x01189d4c	0x011b08b8	0x011bc344	0x011998b8	0x011a87bc	used	used	used	used	used	bool (GameDataMgr*, u8* out, u32 hash)	Reads a yes/no value. The hash is murmur3 of the value's name.
+Save data	Gmd_setBool	function	0x00a02aec	0x00ab7f84	0x00adc2c4	0x00aa2428	0x00b20a48	used	used	used	used	used	(GameDataMgr*, bool value, u32 hash)	Writes a yes/no value.
+Save data	Gmd_setBool64bitKey	function	0x013dca7c	0x01419b48	0x0141b470	0x013fdd08	0x01406498	unsure	unsure	unsure	unsure	unsure	(GameDataMgr*, bool value, u64 key)	Yes/no for a single object in the world, like an opened chest.
+Save data	Gmd_getInt	function	0x01057a08	0x00f4f588	0x00f7918c	0x00f53028	0x00f39b90	used	used	used	used	used	bool (GameDataMgr*, s32* out, u32 hash)	Reads a whole number.
+Save data	Gmd_setInt	function	0x00b90968	0x00b7ce98	0x00bdb038	0x00b20318	0x00b51b08	used	used	used	used	used	(GameDataMgr*, s32 value, u32 hash)	Writes a whole number. It arrives a few frames later, reading it right away gives you the old one.
+Save data	Gmd_getEnum	function	0x011d8d0c	0x01204ea4	0x0120b8c4	0x011ee3b0	0x011f4d88	read	read	read	read	read	bool (GameDataMgr*, u32* out, u32 hash)	Reads a value that is one of several names.
+Save data	Gmd_setEnum	function	0x0193f8c0	0x01997ab0	0x01995680	0x00cd362c	0x00d451b0	read	read	read	read	read	(GameDataMgr*, u32 value hash, u32 hash)	Writes one of those.
+Save data	Gmd_setString16	function	0x01952e78	0x019aba68	0x019a9598	0x0198eaf8	0x0199ca58	read	read	read	read	read	(GameDataMgr*, const char** value, u32 hash)	Writes a short text.
+Save data	Gmd_getStruct	function	0x00de5ce0	0x00e1c868	0x00e115fc	0x00df8174	0x00ddbb04	read	read	read	read	read	bool (GameDataMgr*, key*, u32 hash)	Finds a group of values.
+Save data	Gmd_getStructEnum	function	0x00f2e408	0x00ee16ac	0x00f575e4	0x00f3df14	0x00f1cdb0	read	read	read	read	read	bool (GameDataMgr*, u32* out, key*, u32 field)	Reads a value inside a group.
+Save data	Gmd_setStructEnum	function	0x00820bfc	0x00851294	0x0077bd0c	0x0082d3ac	0x0080f2f0	read	read	read	read	read	(GameDataMgr*, u32 value hash, key*, u32 field)	Writes a value inside a group.
+Save data	AutoSave_Request	function	0x0106b98c	0x010959b4	0x010a9adc	0x0105e6b0	0x0103e84c	read	read	read	read	read	(AutoSaveMgr*, 4)	Asks for an autosave.
+Save data	AutoSave_MgrGet	function	0x0111100c	0x01143584	0x01144398	0x01131c50	0x01139bc0	read	read	read	read	read	(table*, 10) -> AutoSaveMgr*	Gets the manager for it.
+Save data	AutoSave_Node	node	0x01e1503c	0x01e8c0f4	0x01e896dc	0x01e74c58	0x01e810a8	read	read	read	read	read	OneShotAutoSaveMgrRequestAutoSave	The AI node that does both.
+Text and boxes on the screen	agl_InitDebugDrawers	function	0x00ea6834	0x00adceec	0x00b054d8	0x00ab1870	0x00a92964	used	used	used	used	used	(Heap*, create args&)	Sets up the debug font. Not used by the normal game, our template wakes it up.
+Text and boxes on the screen	Inline_InitDebugDrawersCall	inside	0x00ea5118	0x00adb7cc	0x00b03db8	0x00ab0150	0x00a9123c	used	used	used	used	used	x1 = create args	The place in the boot code where it would be called.
+Text and boxes on the screen	Inline_StealHeap	inside	0x008111a8	0x0083c2fc	0x00713b74	0x007a3428	0x007f61d0	used	used	used	used	used	x19 = heap (x22 in 1.2.1)	Here we borrow a piece of memory while the game boots.
+Text and boxes on the screen	Inline_DrawLayerDebugCheck	inside	0x00857f28	0x0083f5b8	0x00784e90	0x007d1fb0	0x00818340	used	used	used	used	used	x21 = layer	The check that keeps debug drawing switched off.
+Text and boxes on the screen	Layer_drawDebugInfo	function	0x00858998	0x0084002c	0x007859e0	0x007d2ae4	0x0081911c	used	used	used	used	used	void (Layer*, RenderInfo&)	Draws debug text on a layer. OnDraw hangs on this one.
+Text and boxes on the screen	TextWriter_ctor	function	0x0108ed1c	0x010bfdf8	0x010c85b8	0x010ab4d8	0x010ad510	used	used	used	used	used	(TextWriter*, DrawContext*, Viewport*)	Makes a pen for text.
+Text and boxes on the screen	TextWriter_dtor	function	0x029bc880	0x02a34730	0x02a3c480	0x02a1f700	0x02a2ea50	used	used	used	used	used	(TextWriter*)	Puts the pen away.
+Text and boxes on the screen	TextWriter_setupGraphics	function	0x0184c778	0x0189917c	0x01898d9c	0x0187a8d4	0x01888e6c	used	used	used	used	used	(DrawContext*)	Prepares the graphics chip for text.
+Text and boxes on the screen	TextWriter_setCursorTopLeft	function	0x0108ecd8	0x010bfdb4	0x010c8574	0x010ab494	0x010ad4cc	used	used	used	used	used	(TextWriter*, const Vec2f&)	Where to write.
+Text and boxes on the screen	TextWriter_printf	function	0x0184c9e0	0x018993e4	0x01899004	0x0187ab3c	0x018890d4	used	used	used	used	used	(TextWriter*, const char* format, ...)	Writes the text.
+Text and boxes on the screen	DebugFont_getCharWidth	function	0x029b69f4	0x02a2e8ac	0x02a365fc	0x02a1985c	0x02a28bcc	used	read	read	read	used	int (font*, char16_t)	How wide a letter is. Normally 8, or 16 for special letters.
+Text and boxes on the screen	Inline_DebugFontAdvance	inside	0x0214bd98	0x021caee8	0x021cad98	0x021b64c0	0x021c07f8	used	read	read	read	used	w9 = position	Inside the text loop, right after moving on to the next letter.
+Text and boxes on the screen	PrimDrawer_begin	function	0x021f74f8	0x022787f8	0x0227b7e8	0x02266968	0x022707c8	used	used	used	used	used	(PrimitiveDrawer*)	Start drawing shapes.
+Text and boxes on the screen	PrimDrawer_end	function	0x021f7520	0x02278820	0x0227b810	0x02266990	0x022707f0	used	used	used	used	used	(PrimitiveDrawer*)	Done with shapes.
+Text and boxes on the screen	PrimDrawer_drawQuad	function	0x021f7608	0x02278908	0x0227b8f8	0x02266a78	0x022708d8	used	used	used	used	used	(PrimitiveDrawer*, const Color4f&, const Color4f&)	Draws a filled box with two colors. Too many per frame and some go missing.
+Text and boxes on the screen	PrimDrawer_setDrawCtx	function	0x021f74f0	0x022787f0	0x0227b7e0	0x02266960	0x022707c0	used	used	used	used	used	(PrimitiveDrawer*, DrawContext*)	Tells it where to draw.
+Text and boxes on the screen	PrimRendererBackend_got	data	0x04566488	0x0463f620	0x04647538	0x0462dd18	0x0463cd48	used	used	used	used	used	pointer	The part that really draws the shapes.
+Menus	Ui_SetPaneText	function	0x00b90810	0x00b7cd40	0x00bdaee0	0x00b201c0	0x00b519b0	used	read	read	read	read	(layout*, "Pane/Path", message*, true, 0)	Writes your own text into a menu.
+Menus	Ui_SetTextCore	function	0x00997ea0	0x009b7b7c	0x008f9728	0x0097b7e0	0x0093b9f4	read	read	read	read	read	(layout*, text box*, name, message*, ...)	All menu texts end up here.
+Menus	Ui_MsgGet	function	0x00b907a0	0x00b7ccd0	0x00bdae70	0x00b20150	0x00b51940	used	read	read	read	read	(message* out, const char** file, label*, bool)	Gets a text from the message files.
+Menus	Ui_FindPane	function	0x006f6f68	0x0063e2a0	0x0063e460	0x0063d2fc	0x007012ec	used	read	read	read	read	pane* (layout*, name)	Finds a part of a menu by its name.
+Menus	Ui_SetFocus	function	0x01216c38	0x01244258	0x01246d80	0x01230fc4	0x012338b0	used	read	read	read	read	(screen, button)	Moves the selection to a button.
+Menus	Ui_ScreenBaseDtor	function	0x01068fd0	0x0108fd0c	0x0109cda8	0x0108b168	0x0107f714	read	read	read	read	read	(screen*)	Runs whenever a menu screen is closed.
+Menus	Swkbd_AllocatorGot	data	0x045602d8	0x046393c0	0x04641310	0x04627af0	0x04636ae0	used	read	read	read	read	allocator**	Memory for the on-screen keyboard.
+Menus	Title_Init	function	0x01ada544	0x01b38994	0x01b3615c	0x01b1ec54	0x01b2a13c	read	read	read	read	read	(title screen*, heap*)	Builds the buttons of the title screen.
+Menus	Title_OnFocus	function	0x01ada6c0	0x01b38b10	0x01b362d8	0x01b1edd0	0x01b2a2b8	read	read	read	read	read	(title screen*, button*)	Runs when another button on the title screen is selected.
+Options menu	Opt_ScreenCreateRows	function	0x01ad7a78	0x01b35ddc	0x01b335a4	0x01b1c09c	0x01b27584	used	read	read	read	read	(screen*)	Builds the rows of the options menu. Start here if you want your own option.
+Options menu	Opt_ScreenLayout	function	0x01ad8208	0x01b3658c	0x01b33d54	0x01b1c84c	0x01b27d34	used	read	read	read	read	(screen*)	Puts the rows in their places.
+Options menu	Opt_ScreenUpdate	function	0x01ad88cc	0x01b36c50	0x01b34418	0x01b1cf10	0x01b283f8	used	read	read	read	read	(screen*)	Runs while the menu is open, handles left, right and scrolling.
+Options menu	Opt_ScreenOpen	function	0x01ad85a4	0x01b36928	0x01b340f0	0x01b1cbe8	0x01b280d0	used	read	read	read	read	(screen*)	Runs when the menu opens.
+Options menu	Opt_ScreenSync	function	0x01981214	0x019db6bc	0x019d9540	0x019bec4c	0x019ccda0	used	read	read	read	read	(screen*)	Shows the saved values in the rows.
+Options menu	Opt_ScreenOnFocus	function	0x01ad9078	0x01b373fc	0x01b34bc4	0x01b1d6bc	0x01b28ba4	used	read	read	read	read	(screen*, button*)	Another row is selected, changes the text at the bottom.
+Options menu	Opt_ScreenDecide	function	0x01ad921c	0x01b375a0	0x01b34d68	0x01b1d860	0x01b28d48	used	read	read	read	read	(screen*, button*)	A was pressed on a row.
+Options menu	Opt_ScreenDtor	function	0x01ad79ec	0x01b35d50	0x01b33518	0x01b1c010	0x01b274f8	used	read	read	read	read	(screen*)	The menu is closed.
+Options menu	Opt_ListCount	function	0x01a06840	0x01a5fb40	0x01a5d490	0x01a45b68	0x01a50f68	used	read	read	read	read	() -> count	How many options there are.
+Options menu	Opt_ListGet	function	0x01a068cc	0x01a5fbcc	0x01a5d51c	0x01a45bf4	0x01a50ff4	used	read	read	read	read	(index) -> option*	Gets one of them.
+Options menu	Opt_ListFind	function	0x01a85d24	0x01ae2058	0x01adf89c	0x01ac7f7c	0x01ad3108	used	read	read	read	read	(id) -> option*	Gets one by its number.
+Options menu	Opt_ToggleSetup	function	0x01a862e4	0x01ae2640	0x01adfe84	0x01ac8564	0x01ad36f0	used	read	read	read	read	(row*, ...)	Prepares an on/off row.
+Options menu	Opt_ToggleDecide	function	0x01a86420	0x01ae277c	0x01adffc0	0x01ac86a0	0x01ad382c	used	read	read	read	read	(row*, ...)	Switches it.
+Options menu	Opt_ToggleButton	function	0x01a863e4	0x01ae2740	0x01adff84	0x01ac8664	0x01ad37f0	used	read	read	read	read	(row*) -> button*	Its button.
+Options menu	Opt_SelectSetup	function	0x01a85b3c	0x01ae1e70	0x01adf6b4	0x01ac7d94	0x01ad2f20	used	read	read	read	read	(row*, ...)	Prepares a row with several choices.
+Options menu	Opt_SelectChange	function	0x01a8604c	0x01ae2380	0x01adfbc4	0x01ac82a4	0x01ad3430	used	read	read	read	read	(row*, direction)	Left or right was pressed on it.
+Options menu	Opt_SelectDecide	function	0x01a85e4c	0x01ae2180	0x01adf9c4	0x01ac80a4	0x01ad3230	used	read	read	read	read	(row*, ...)	A was pressed on it.
+Options menu	Opt_SelectButton	function	0x01a85e40	0x01ae2174	0x01adf9b8	0x01ac8098	0x01ad3224	used	read	read	read	read	(row*) -> button*	Its button.
+Options menu	Opt_SelectValueText	function	0x01a85d84	0x01ae20b8	0x01adf8fc	0x01ac7fdc	0x01ad3168	used	read	read	read	read	(row*, ...)	Writes the chosen value.
+Options menu	Opt_ArrowSetOff	function	0x01a85d64	0x01ae2098	0x01adf8dc	0x01ac7fbc	0x01ad3148	used	read	read	read	read	(arrow*)	Greys out an arrow.
+Options menu	Opt_ArrowPulse	function	0x01a861f8	0x01ae2554	0x01adfd98	0x01ac8478	0x01ad3604	used	read	read	read	read	(arrow*)	The little bounce of the arrow.
+Options menu	Opt_ButtonRowButton	function	0x01a857d0	0x01ae1b24	0x01adf368	0x01ac7a48	0x01ad2bd4	used	read	read	read	read	(row*) -> button*	The button of a row that only has a button.
+Options menu	Opt_ButtonSetCheck	function	0x01a857a0	0x01ae1af4	0x01adf338	0x01ac7a18	0x01ad2ba4	used	read	read	read	read	(button*, bool)	Sets the check mark.
+Models and physics	ModelUnit_vtable	data	0x044ea7c0	0x045c2e50	0x045cadb8	0x045b1570	0x045c0570	used	read	read	read	read	vtable	Lets you check that something really is a model before you touch its bones.
+Models and physics	Unit_setBoneLocalScale	function	0x029ce860	0x02a46ba8	0x02a4e900	0x02a31b78	0x02a40ec8	used	read	read	read	read	(model unit*, const Mtx34f&, const Vec3f& scale, s32 bone)	Moves and scales one bone. Big heads, tiny arms, that kind of thing.
+Models and physics	Unit_setBoneLocal	function	0x029ce8ec	0x02a46c34	0x02a4e98c	0x02a31c04	0x02a40f54	used	read	read	read	read	(model unit*, const Mtx34f&, s32 bone)	Moves one bone.
+Models and physics	Unit_getBoneLocal	function	0x029ce9a4	0x02a46cec	0x02a4ea44	0x02a31cbc	0x02a4100c	used	read	read	read	used	(model unit*, Mtx34f& out, Vec3f& scale out, s32 bone)	Reads where a bone is.
+Models and physics	Body_setMotionType	function	0x00cb0934	0x00c43274	0x009a5a98	0x00bb03ac	0x00e8be30	read	read	read	read	read	(body*, u32 type)	0 = falls and rolls, 1 = stays where you put it, 2 = fixed. Don't call it every frame.
+Models and physics	Physics_bodyByPart	function	0x0065e8e8	0x006bd9d4	0x009a5478	0x006772c0	0x00656be0	read	read	read	read	read	body* (controller*, u32 part)	Gets the physics body of a part.
+Models and physics	Body_getConstraints	function	0x0098131c	0x00715ca8	0x00a0cd78	0x006d1c44	0x006aaed4	read	read	read	read	read	(body*, list*)	Everything this body is glued to.
+Models and physics	Constraint_remove	function	0x00e152e0	0x00733660	0x00e9a824	0x00e72100	0x00e4c930	read	read	read	read	read	(constraint*)	Breaks one glue spot, like shaking something loose with Ultrahand.
+Models and physics	Special_attach	function	0x01619710	0x01661930	0x016635b8	0x01643154	0x0165175c	read	read	read	read	read	(ultrahand component*, u32 part, other body*, Mtx* A, Mtx* B)	Glues two things together, like Ultrahand does.
+AI nodes	Node_setVisible	node	0x028dc8d4	0x02952514	0x0295a074	0x0293d3f4	0x0294c3c4	read	read	read	read	read	OneShotModelSetVisible: IsVisible	Makes an actor invisible or visible again.
+AI nodes	Node_setSenses	node	0x01e763ac	0x01ef0c20	0x01eee664	0x01ed97c4	0x01ee5c40	read	read	read	read	read	OneShotPerceptionSetEnableOrDisable: emitter, receiver, enable	Can enemies see and hear this one? Switched off for Link they ignore him. Repeat it every second.
+AI nodes	Node_setCollision	node	0x01158478	0x01ef5758	0x01ef31f8	0x01ede358	0x01eea7d4	read	read	read	read	read	OneShotPhysicsChangeCollisionModeAll: mode, only ground	Mode 1 = walk through everything. With "only ground" you don't sink into the floor.
+AI nodes	Node_playAS	node	0x01e1100c	0x01e87e98	0x01e853c8	0x01e70944	0x01e7cdf8	read	read	read	read	read	OneShotASPlay: command, speed, partial, ignore same	Plays an animation on any actor.
+AI nodes	Node_moveBody	node	0x012054f8	0x0122f7e4	0x012344b0	0x0121fe0c	0x012209fc	read	read	read	read	read	ExecutePhysicsRigidBodySetVelocityToMove: matrix**, body**	Moves something with physics instead of teleporting it.
+AI nodes	Node_logicGetBool	node	0x02005908	0x020820a8	0x02081088	0x0206c498	0x02077f48	read	read	read	read	read	QueryLogicGetBool: id, name, result	Asks if a switch or door signal is on.
+AI nodes	Logic_getBool	function	0x007a6b44	0x00899994	0x007e5d98	0x008aedb4	0x008ce360	read	read	read	read	read	bool (logic component*, u32 id, 1)	What the node above calls.

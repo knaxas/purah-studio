@@ -1,4 +1,4 @@
-//! Einheitlicher Zugang: Bytes rein, Text raus und zurück
+//! Hier geht alles durch: Bytes rein, Text raus und wieder zurück
 use std::collections::HashMap;
 
 use crate::{
@@ -68,6 +68,9 @@ impl Codec {
                 TreeKind::Cai => "Blueprint",
                 TreeKind::Star => "Name list",
                 TreeKind::Save => "Save file",
+                TreeKind::World(kind) => kind.name(),
+                TreeKind::Extra(kind) => kind.name(),
+                TreeKind::Effect => "Particle effect",
             },
         }
     }
@@ -156,7 +159,7 @@ impl Codec {
     /// Einmal schreiben und wieder lesen. Kommt was anderes raus, darf man nur gucken.
     pub fn check(&self, text: &str) -> Result<()> {
         if matches!(self, Self::Tree(t) if !t.is_editable()) {
-            return invalid("3D files can only be viewed");
+            return invalid("This kind of file can only be viewed");
         }
         let written = self.encode(text)?;
         match Self::open(&written) {
@@ -167,8 +170,8 @@ impl Codec {
     }
 }
 
-pub fn describe(data: &[u8]) -> &'static str {
-    let magics: [(&[u8], &str); 25] = [
+pub fn describe(name: &str, data: &[u8]) -> &'static str {
+    let magics: [(&[u8], &str); 37] = [
         (b"SARC", "SARC archive"),
         (b"YB", "BYML parameters"),
         (b"BY", "BYML parameters (big endian)"),
@@ -194,9 +197,31 @@ pub fn describe(data: &[u8]) -> &'static str {
         (b"FLAN", "Layout animation (BFLAN)"),
         (b"FSHA", "Shader (BFSHA)"),
         (b"BNSH", "Shader (BNSH)"),
+        (b"VSTS", "World volumes (VSTS)"),
+        (b"BAHS", "Shaders of the engine (SHARCB)"),
+        (
+            b"Gfx2",
+            "Shader for the Wii U (GSH), not used on the Switch",
+        ),
+        (b"VFXB", "Particle effect"),
+        (b"\x1a\x45\xdf\xa3", "Video (WebM)"),
+        (b"OggS", "Sound (Ogg)"),
+        (b"\x89PNG", "Picture (PNG)"),
+        (b"RIFF", "Sound (WAV)"),
+        (b"CSTS", "Cave volumes"),
+        (b"cave", "Table of a cave (CRBIN)"),
+        (b"XLNK", "Links between events and sounds or effects"),
+        (b"\xff\xd8\xff", "Picture (JPG)"),
     ];
     if data.get(4..8) == Some(b"6PK0") {
         return "Texture (TXTG)";
+    }
+    // die zwei fangen mit der nummer ihrer höhle an
+    if name.ends_with(".chunk") {
+        return "Meshes of a cave (CHUNK)";
+    }
+    if name.ends_with(".quad") {
+        return "Meshes of the Depths (QUAD)";
     }
     magics
         .iter()

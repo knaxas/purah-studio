@@ -1,16 +1,28 @@
-# Reverse-engineering notes (TotK 1.0.0 and 1.2.1)
+# Reverse-engineering notes (TotK 1.0.0 to 1.2.1)
 
 Everything below is 1.0.0 unless it says something else.
 
-## What is different in 1.2.1
-Build id `9B4E43650501A4D4489B4BBFDB740F26AF3CF850`. Not played yet, only compared in the code.
-- All addresses, both columns are in `totk.hpp`. Most were found twice: in lotuskit and by matching the code.
+## What is different in later versions
+| Version | Build id | Size of the code |
+|---|---|---|
+| 1.0.0 | `082CE09B06E33A123CB1E2770F5F9147709033DB` | `0x2aa6a10` |
+| 1.1.0 | `D5AD6AC71EF53E3E52417C1B81DBC9B4142AA3B3` | `0x2b1fcb0` |
+| 1.1.1 | `168DD518D925C7A327677286E72FEDA833314919` | `0x2b28050` |
+| 1.2.0 | `6F32C68DD3BC7D77AA714B80E92A096A737CDA77` | `0x2b0aa40` |
+| 1.2.1 | `9B4E43650501A4D4489B4BBFDB740F26AF3CF850` | `0x2b19a50` |
+
+The addresses are different in every version, all of them are in `totk.hpp`. They were found by matching
+the code from 1.0.0 and from 1.2.1, both ways gave the same numbers. Everything in `world.hpp`, `game.hpp`,
+`input.hpp` and `draw.hpp` was tried in the game on all five versions.
+
+The rest changed once, in 1.1.0, and stayed like that until 1.2.1:
 - `BaseProc` is 8 bytes bigger, so everything in `ActorBase` from the name on moves by 8
   (name 0x218, components 0x228, position 0x2B4, rotation 0x2C0).
 - `PreActor` has its actor at 0x20 instead of 0x60.
 - Player component 0x75: the stamina part starts at 0x1388 instead of 0x1358.
 - `Inline_StealHeap`: the heap is in x22 instead of x19.
-- The life component 0x5f and the list of the pause manager are the same.
+- The life component 0x5f, the list of the pause manager, the clock and the camera are the same.
+- Pushing Link (`PlayerComp_setLinearVelocity`) only works while he is in the air, in every version.
 
 Main NSO build id `082CE09B06E33A123CB1E2770F5F9147709033DB`. All addresses are module offsets.
 Image base in Ghidra is 0.

@@ -6,7 +6,7 @@ use crate::{
     invalid,
 };
 
-/// Größentabelle: Wie viel Speicher das Spiel für jede Datei reserviert
+/// Größentabelle: wie viel Speicher das Spiel für jede Datei freihält
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Restbl {
     version: u32,

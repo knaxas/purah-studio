@@ -286,7 +286,7 @@ pub fn read(data: &[u8]) -> Result<Node> {
     Ok(out.done())
 }
 
-/// Der neue Text kommt vor die Relokationstabelle am Dateiende, alle anderen Adressen bleiben.
+/// Der neue Text kommt vor die Relokationstabelle ganz hinten, so bleiben alle anderen Adressen gleich.
 pub fn add_text(data: &mut Vec<u8>, at: usize, text: &str) -> Result<()> {
     let r = Reader::little(data);
     let table = r.offset(0x18)?;

@@ -110,38 +110,61 @@ fn elf_matches_the_reference() {
     assert!(nso.to_elf().unwrap() == reference, "ELF weicht ab");
 }
 
-/// Beide Spalten der Vorlage gegen die echten Programme. Was der Porter nicht findet, zählt nicht.
+/// Alle Zahlen aus der Vorlage gegen das echte Spiel. Was der Porter nicht findet, zählt nicht.
 #[test]
-fn template_fits_both_versions() {
+fn template_fits_every_version() {
     let Some(root) = root() else { return };
-    let load = |v: &str| Nso::load(&root.join(format!("Dump_{v}/ExeFS/main"))).unwrap();
-    let (from, to) = (load("1.0.0"), load("1.2.1"));
-    let functions = &[];
-    let (from, to) = (&from, &to);
-    let porter = Porter {
-        from,
-        to,
-        functions,
-    };
     let text = include_str!("../../../template/code/source/program/totk.hpp");
-    let mut found = 0;
-    for line in text.lines() {
-        let Some((_, rest)) = line.split_once("constexpr ByVersion ") else {
-            continue;
-        };
-        let numbers = offsets_in(rest);
-        let [(_, old), (_, new)] = numbers[..] else {
-            continue;
-        };
-        if let Some(port) = porter.port(porter.kind_of(old), old) {
-            assert_eq!(port.offset, new, "{line}");
-            found += 1;
-        }
-    }
-    assert!(found > 30, "{found}");
+    let rows: Vec<(&str, Vec<u32>)> = text
+        .lines()
+        .filter_map(|line| {
+            let (_, rest) = line.split_once("constexpr ByVersion ")?;
+            let numbers = offsets_in(rest).into_iter().map(|(_, n)| n).collect();
+            Some((line, numbers))
+        })
+        .filter(|(_, numbers): &(_, Vec<u32>)| numbers.len() == 5)
+        .collect();
     // daran erkennt der mod die version
-    for (nso, size) in [(from, 0x2aa6a10), (to, 0x2b19a50)] {
-        assert_eq!(nso.text.len() * 4, size);
-        assert!(text.contains(&format!("size >= {size:#x}")));
-    }
+    let versions = [
+        ("1.0.0", 0x2aa6a10),
+        ("1.1.0", 0x2b1fcb0),
+        ("1.1.1", 0x2b28050),
+        ("1.2.0", 0x2b0aa40),
+        ("1.2.1", 0x2b19a50),
+    ];
+    let games = versions.map(|(version, size)| {
+        let main = root.join(format!("Dump_{version}/ExeFS/main"));
+        if !main.is_file() {
+            eprintln!("übersprungen: kein Dump von {version}");
+            return None;
+        }
+        let nso = Nso::load(&main).unwrap();
+        assert_eq!(nso.text.len() * 4, size, "{version}");
+        assert!(text.contains(&format!("size >= {size:#x}")), "{version}");
+        Some(nso)
+    });
+    let from = games[4].as_ref().unwrap();
+    let functions = &[];
+    std::thread::scope(|scope| {
+        for (i, to) in games.iter().enumerate().take(4) {
+            let Some(to) = to else { continue };
+            let rows = &rows;
+            scope.spawn(move || {
+                let porter = Porter {
+                    from,
+                    to,
+                    functions,
+                };
+                let mut found = 0;
+                for (line, numbers) in rows {
+                    let start = numbers[4];
+                    if let Some(port) = porter.port(porter.kind_of(start), start) {
+                        assert_eq!(port.offset, numbers[i], "{}: {line}", versions[i].0);
+                        found += 1;
+                    }
+                }
+                assert!(found > 30, "{}: {found}", versions[i].0);
+            });
+        }
+    });
 }

@@ -1,4 +1,4 @@
-//! Kleiner ASTC-Kodierer: eine Partition, Farben direkt mit 8 Bit. Reicht für Mod-Texturen,
+//! Kleiner ASTC-Kodierer: nur eine Partition, Farben direkt mit 8 Bit. Für Mods reicht das locker,
 //! ist aber nicht so gut wie die großen Kodierer.
 
 type Pixel = [f32; 4];
@@ -117,7 +117,7 @@ fn write_weights(patterns: &[u8], levels: usize) -> u128 {
     bits.value
 }
 
-/// Anteile der vier Rasterpunkte (in Sechzehnteln) für jeden Pixel
+/// Wie viel jeder Pixel von seinen vier Rasterpunkten abkriegt, in Sechzehnteln
 fn influence(mode: &Mode, width: usize, height: usize) -> Influence {
     let mut out = Vec::with_capacity(width * height);
     let scale = |i: usize, size: usize, grid: usize| {
@@ -146,7 +146,7 @@ fn dot(a: &Pixel, b: &Pixel) -> f32 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
 
-/// Hauptrichtung der Farben im Block
+/// Wohin sich die Farben im Block am meisten ziehen
 fn endpoints(pixels: &[Pixel]) -> (Pixel, Pixel) {
     let count = pixels.len() as f32;
     let mut mean = [0.0; 4];

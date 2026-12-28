@@ -1,4 +1,4 @@
-//! Prüft einen Mod, sucht Verweise und ändert viele Werte auf einmal.
+//! Schaut, ob ein Mod Fehler hat, findet Namen überall und ändert viele Werte auf einmal.
 use std::{
     collections::{BTreeMap, BTreeSet},
     str::FromStr,
@@ -147,7 +147,7 @@ fn change_values(
 }
 
 impl Workspace {
-    /// Ändert einen Wert in allen Dateien, deren Name `part` enthält. Ohne `write` nur Vorschau.
+    /// Ändert einen Wert in allen Dateien mit `part` im Namen. Ohne `write` nur zum Gucken.
     pub fn change_all(
         &self,
         part: &str,
@@ -223,7 +223,7 @@ impl Workspace {
         Ok(found.into_iter().flatten().collect())
     }
 
-    /// Sucht Fehler, die im Spiel zum Absturz führen würden.
+    /// Sucht Fehler, bei denen das Spiel abstürzen würde.
     pub fn check(&self) -> Result<Vec<String>> {
         let Some(overlay) = &self.overlay else {
             return Err("Open a mod first.".into());

@@ -12,7 +12,7 @@ use formats::{
 use model::{
     Model, animation, collision, gltf, material,
     preview::{Body, Textures},
-    render,
+    render, scene,
 };
 use project::{
     GamePath, Settings, Workspace, config_dir, index, is_archive,
@@ -39,17 +39,22 @@ purah-studio-cli [--version 1.0.0] [--romfs folder] [--mod folder] <command>
   import <folder> [version] merges a finished mod into yours, entry by entry
   gltf <model> <file> [animations]
                             saves a model for Blender, with textures
-  mesh <model> <gltf file>  replaces the meshes of a model with yours
+  mesh <model> <file>       replaces the meshes of a model with yours,
+                            from glTF, FBX, OBJ and others
   collision <collision> <gltf file>          saves the collision mesh
-  collision <collision> <gltf file> replace  builds it from your meshes
-  motion <animations> <gltf file>
-                            replaces animations with the same names
+  collision <collision> <file> replace  builds it from your meshes
+  cave <folder> <gltf file> saves a cave, the folder contains C.crbin
+  cave <folder> <file> replace
+                            puts your changed cave back
+  motion <animations> <file> [model] [name]
+                            replaces animations with the same names. FBX also
+                            needs the model, a single one can replace [name]
   preview <model> <png> [animations] [name]
                             draws a picture of a model
   ground <x> <z>            height, material and water at a place
   ground <x> <z> <radius> <tool> [value]
                             raise 5, flatten [height], smooth, paint 8,
-                            water 105, grass 40, undo with reset
+                            water 105, grass 0 to 255, undo with reset
   heights <x> <z> <radius> <png>          saves the ground as a 16 bit picture
   heights <x> <z> <radius> <png> replace  shapes the ground like the picture
                             add --depths to work underground
@@ -111,15 +116,16 @@ fn open(arguments: &Arguments) -> Result<Workspace, String> {
     Workspace::open(&romfs, arguments.overlay.clone())
 }
 
-fn text_of(data: Vec<u8>) -> Result<String, String> {
+fn text_of(name: &str, data: Vec<u8>) -> Result<String, String> {
     match Codec::open(&data) {
         Some(Ok((_, text))) => Ok(text),
         Some(Err(e)) => Err(e.to_string()),
-        None => String::from_utf8(data).map_err(|e| format!("{}, no text", describe(e.as_bytes()))),
+        None => String::from_utf8(data)
+            .map_err(|e| format!("{}, no text", describe(name, e.as_bytes()))),
     }
 }
 
-/// Schreibt Text in eine Datei auf der Platte zurück und hebt das Original auf.
+/// Schreibt den Text zurück in die Datei und hebt das Original auf.
 fn store(file: &Path, old: &[u8], text: &str) -> Result<(), String> {
     let data = match Codec::open(old) {
         Some(Ok((codec, _))) => codec.encode(text).map_err(|e| e.to_string())?,
@@ -142,7 +148,7 @@ fn find(ws: &Workspace, path: &GamePath, query: &str, out: &mut impl Write) -> R
         }
         return Ok(());
     }
-    let text = text_of(ws.read(path)?)?;
+    let text = text_of(&path.0, ws.read(path)?)?;
     for (i, line) in text.lines().enumerate().filter(|(_, l)| l.contains(query)) {
         writeln!(out, "{path}:{}: {}", i + 1, line.trim()).map_err(|e| e.to_string())?;
     }
@@ -180,7 +186,7 @@ fn run() -> Result<(), String> {
     match words.as_slice() {
         ["show", file] => {
             let mut out = std::io::stdout().lock();
-            let _ = out.write_all(text_of(read(file)?)?.as_bytes());
+            let _ = out.write_all(text_of(file, read(file)?)?.as_bytes());
             return Ok(());
         }
         ["store", file, new] => return store(Path::new(file), &read(file)?, &text(new)?),
@@ -245,17 +251,16 @@ fn run() -> Result<(), String> {
             }
         }
         ["mesh", _, file] => {
-            let scene = gltf::read(Path::new(file)).map_err(|e| e.to_string())?;
+            let meshes = scene::meshes(Path::new(file)).map_err(|e| e.to_string())?;
             let models = Model::open(&ws.read(&path(1))?).map_err(|e| e.to_string())?;
             let fits = |model: &&Model| {
                 let mut names = model.shapes.iter().map(|s| &s.name);
-                names.any(|name| scene.meshes.iter().any(|m| m.name == *name))
+                names.any(|name| meshes.iter().any(|m| m.name == *name))
             };
             let model = models.iter().find(fits).or(models.first());
             let model = model.ok_or("This file contains no models")?;
-            let (data, report) = model
-                .replace_meshes(&scene.meshes)
-                .map_err(|e| e.to_string())?;
+            let meshes = scene::meshes_for(Path::new(file), model).map_err(|e| e.to_string())?;
+            let (data, report) = model.replace_meshes(&meshes).map_err(|e| e.to_string())?;
             ws.write(&path(1), data)?;
             print(&mut out, &report.replaced);
             print(&mut out, &report.notes);
@@ -266,12 +271,20 @@ fn run() -> Result<(), String> {
             if words.len() == 3 {
                 fs::write(file, collision::export(&old)).map_err(|e| format!("{file}: {e}"))?;
             } else {
-                let scene = gltf::read(Path::new(file)).map_err(|e| e.to_string())?;
-                let new = collision::import(&scene.meshes, &old.materials);
+                let meshes = scene::meshes(Path::new(file)).map_err(|e| e.to_string())?;
+                let new = collision::import(&meshes, &old.materials);
                 let new = new.map_err(|e| e.to_string())?;
                 let data = havok::with_collision(&data, &new).map_err(|e| e.to_string())?;
                 ws.write(&path(1), data)?;
             }
+        }
+        ["cave", _, file] => {
+            let meshes = project::cave::meshes(&ws, words[1])?;
+            fs::write(file, gltf::simple(&meshes)).map_err(|e| format!("{file}: {e}"))?;
+        }
+        ["cave", _, file, "replace"] => {
+            let text = project::cave::replace(&ws, words[1], Path::new(file))?;
+            let _ = writeln!(out, "{text}");
         }
         ["ground", x, z, rest @ ..] => {
             let mut terrain = Terrain::open(&ws, field)?;
@@ -330,20 +343,24 @@ fn run() -> Result<(), String> {
                 print(&mut out, &change.notes);
             }
         }
-        ["motion", _, file] => {
-            let scene = gltf::read(Path::new(file)).map_err(|e| e.to_string())?;
+        ["motion", _, file, rest @ ..] if rest.len() < 3 => {
+            let models = match rest {
+                [model, ..] => Model::open(&ws.read(&GamePath((*model).into()))?),
+                [] => Ok(Vec::new()),
+            };
+            let models = models.map_err(|e| e.to_string())?;
             let mut data = ws.read(&path(1))?;
             let known = animation::read(&data).map_err(|e| e.to_string())?;
-            let mut count = 0;
-            for (name, motions) in &scene.animations {
-                if known.iter().any(|a| a.name == *name) {
-                    data = animation::replace(&data, name, motions).map_err(|e| e.to_string())?;
-                    let _ = writeln!(out, "{name}");
-                    count += 1;
-                }
-            }
-            if count == 0 {
-                return Err("No animation has a name from this file".into());
+            let known: Vec<&str> = known.iter().map(|a| a.name.as_str()).collect();
+            let new = scene::motions_for(
+                Path::new(file),
+                &known,
+                rest.get(1).copied(),
+                models.first(),
+            );
+            for (name, motions) in new.map_err(|e| e.to_string())? {
+                data = animation::replace(&data, &name, &motions).map_err(|e| e.to_string())?;
+                let _ = writeln!(out, "{name}");
             }
             ws.write(&path(1), data)?;
         }
@@ -396,7 +413,7 @@ fn run() -> Result<(), String> {
             fs::write(file, png).map_err(|e| format!("{file}: {e}"))?;
         }
         ["cat", _] => {
-            let _ = out.write_all(text_of(ws.read(&path(1))?)?.as_bytes());
+            let _ = out.write_all(text_of(words[1], ws.read(&path(1))?)?.as_bytes());
         }
         ["put", _, file] => {
             let text = text(file)?;

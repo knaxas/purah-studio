@@ -25,7 +25,7 @@ impl Emulator {
         }
     }
 
-    /// Startet das Spiel direkt, ohne Spieldatei nur das Fenster des Emulators.
+    /// Startet direkt das Spiel. Ohne Spieldatei geht nur der Emulator auf.
     pub fn start(self, program: &Path, game: Option<&Path>) -> io::Result<()> {
         let mut command = Command::new(program);
         if let Some(game) = game {

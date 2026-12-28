@@ -2,7 +2,7 @@ use std::{fs, path::Path};
 
 use crate::Error;
 
-/// Entpackte Switch-Programmdatei. Adressen sind Modul-Offsets mit Image-Base 0.
+/// Ein ausgepacktes Switch-Programm. Die Adressen fangen bei 0 an, sind also direkt die Offsets.
 pub struct Nso {
     pub build_id: [u8; 20],
     pub image: Vec<u8>,
@@ -74,7 +74,7 @@ impl Nso {
         self.text.get(index as usize).copied()
     }
 
-    /// Minimales ELF, das Ghidra laden kann. Adressen bleiben gleich den Modul-Offsets.
+    /// Das kleinste ELF, das Ghidra noch aufmacht. Die Adressen sind weiter direkt die Offsets.
     pub fn to_elf(&self) -> Option<Vec<u8>> {
         let signed = |at: usize| Some(word(&self.image, at)? as i32 as i64);
         let mod0 = word(&self.image, 4)? as usize;

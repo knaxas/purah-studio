@@ -4,32 +4,105 @@
 
 # Purah Studio
 
-**A mod editor for *The Legend of Zelda: Tears of the Kingdom*.**
-Game files, C++ code and testing in one window, with a tutorial for people who have never modded anything.
+**The all-in-one mod editor for *The Legend of Zelda: Tears of the Kingdom*.**
 
-Windows 11 · Rust · early version
+Put your own characters into the game, rebuild Hyrule in 3D, edit game files and write C++ mods.
+All in one window, with a tutorial for people who have never modded anything.
+
+[**Download**](https://github.com/knaxas/purah-studio/releases/latest) · [First steps](#first-steps) · [What it can do](#what-it-can-do) · [File types](#supported-file-types) · [Build it yourself](#build-it-yourself)
+
+Windows 11 · Rust · GPL-3.0 · early version
 
 </div>
 
-![The built-in documentation](assets/screenshots/documentation.png)
+![All of Hyrule in the 3D map](assets/screenshots/hyrule.jpg)
+
+## From a 3D model to a boss fight in three steps
+
+You found a cool model on the internet and want to fight it? That takes a few clicks and no code. Here the Renegade Raider from Fortnite takes over the role of Ganondorf.
+
+### 1. Choose the model
+
+<img align="right" width="430" src="assets/screenshots/raider-workshop.jpg" alt="The Renegade Raider in the Workshop, trying out one of Ganondorf's sword attacks">
+
+Open **Workshop → Create something new → Enemy**, pick an enemy as the template, here `Enemy_Ganondorf`, and choose your file. `.fbx`, `.glb`, `.obj`, `.blend`, `.pmx`, `.dae` and many more work (`.blend` needs Blender installed).
+
+Purah Studio does the hard part for you:
+
+- **No bones?** A figure in a T-pose gets a skeleton.
+- **Too detailed?** This one went from 942,534 triangles to 45,000.
+- **Movement** comes from the template, so it walks and fights like Ganondorf right away. You can also bring your own animations.
+- **Textures, name, life and size table** are set up along the way.
+
+The preview shows how it moves before you build anything.
+
+<br clear="right">
+
+### 2. Put it into the world
+
+Type its name, click **Place** and click on the ground. When you save, the map, the physics and the save data entries are written together.
+
+![The Renegade Raider in the 3D map](assets/screenshots/raider-map.jpg)
+
+### 3. Press F5 and play
+
+Purah Studio builds the mod and copies it to your emulator. This is the real game, with the boss health bar, the sword and Ganondorf's attacks:
+
+![Link fights the Renegade Raider as a boss in Hyrule Field](assets/screenshots/raider-game.jpg)
+
+The short grass, the blue sky and the time of day are from the same mod. The grass was cut with the ground tool, the other two are ready-made functions from Easy mode.
 
 ## What it can do
 
+### Build the world
+
+Fly through all of Hyrule, the Depths and every shrine. Move, turn, copy and delete things with the mouse, and their collision comes along. Shape the ground, paint it, and change water and grass.
+
+| The Depths | A chest in a shrine, with its content |
+|---|---|
+| ![The Depths in 3D](assets/screenshots/depths.jpg) | ![A selected chest in a shrine](assets/screenshots/shrine.jpg) |
+
+### Make mods without coding
+
+**Easy mode** has ready-made functions: endless stamina, hearts as a number, spawn something with a button, always the same weather. Add one, set the values, done. You can also build your own “when this happens, do that” rules.
+
+![Easy mode next to the code it writes](assets/screenshots/easy-mode.png)
+
+### Or write real C++
+
+The editor knows the game: suggestions, renaming, quick fixes, and errors that take you to the right line. One build runs on game versions 1.0.0 to 1.2.1 (not 1.1.2).
+
+![The code editor with suggestions](assets/screenshots/code.png)
+
+### Look inside the game
+
+| Models, materials and animations | AI, animations and events as nodes |
+|---|---|
+| ![A Lynel in the model viewer](assets/screenshots/model.jpg) | ![An AI file in the node editor](assets/screenshots/nodes.png) |
+
+### Learn it from zero
+
+Press **F1**. The documentation starts at "what is a mod" and ends at your own hooks, with small demos to click on. The list of known offsets has a search and shows how sure each one is.
+
+| Documentation | Offsets |
+|---|---|
+| ![The built-in documentation](assets/screenshots/documentation.png) | ![Searchable list of known offsets](assets/screenshots/offsets.png) |
+
+### And the rest
+
 | | |
 |---|---|
-| **Edit game files** | Texts, enemy values, weapons, pictures, sounds, menus and your save. Open, change, save. The original stays untouched. |
-| **Workshop** | Create new items and enemies, change one value in many files, check a mod for mistakes, merge it with another. |
-| **Build the world** | A map to place objects and shape the ground. Models, animations and collision go to Blender and back as glTF. |
-| **AI and events** | Node editor for enemies, animations and cutscenes. |
-| **Write C++ mods** | Editor with suggestions, renaming, quick fixes and a build button. An error takes you to the right line. |
+| **Game files** | Texts, enemy values, weapons, pictures, sounds, menus and your save. Open, change, save. The original stays untouched. |
+| **Workshop** | New weapons, armor, chests, enemies and items. Change one value in many files, check a mod for mistakes, merge it with another. |
+| **Blender** | Models, animations, collision and caves go out as glTF and come back in. |
 | **Patches and cheats** | Change single instructions without a compiler. |
-| **Easy mode** | Ready-made functions and your own “when this, then that” rules, no coding needed. |
-| **Find offsets** | Search symbols, read the game's code, create hooks and move offsets to another game version. |
-| **Test** | F5 builds the mod and copies it to Ryujinx or Eden. Log, crash address lookup and a debugger are built in, and you can teleport or spawn things in the running game. |
-| **Learn** | Press F1. It starts at "what is a variable" and ends at your own hooks, with demos to click on. |
+| **Reverse engineering** | Search symbols, read the game's code, create hooks and move offsets to another game version. |
+| **Testing** | Works with Ryujinx and Eden. Log, crash address lookup and a debugger are built in, and you can teleport or spawn things in the running game. |
+
+## Supported file types
 
 <details>
-<summary><b>Supported file types</b></summary>
+<summary><b>Show the list</b></summary>
 
 | Files | Support |
 |---|---|
@@ -39,20 +112,19 @@ Windows 11 · Rust · early version
 | `.bwav`, `.bars` | play, replace with WAV, MP3, OGG, FLAC, M4A or AIFF |
 | `.ainb`, `.asb`, `.bfevfl` | node editor and text |
 | `.baev`, `.belnk`, `.bslnk`, `.bflyt`, `.bflan` | edit as text |
-| `.bfres`, `.bfres.mc` | view, exchange meshes and animations as glTF, edit materials |
-| `.bphsh` | view, exchange as glTF |
-| `.bcett.byml`, terrain | map editor |
-| other physics and navigation files, `.sav` | change values |
+| `.bfres`, `.bfres.mc` | view, exchange meshes and animations as glTF, FBX and others, edit materials |
+| `.bphsh`, `.bphsc` | view, exchange as glTF, FBX, OBJ and others |
+| `.bcett.byml`, terrain | 3D world editor, map editor |
+| `.bphcl` (cloth), `.bphnm` (paths of enemies) | edit as text, lists can grow and shrink |
+| `.sav` | change values |
 | `.bfotf`, `.bfttf`, `.bfcpx` | view, replace |
-| cave meshes, particles (binary part), shaders | hex editor only |
+| `.crbin`, `.chunk` | view caves in 3D, exchange as glTF |
+| `.quad` | view the Depths in 3D, export as glTF |
+| `.vsts`, `.bcul`, `.blwp`, `.beco`, `.dpi` | edit as text |
+| `.skybin` | view and replace as picture |
+| `.webm` | replace, other formats need ffmpeg |
+| `.bfsha`, `.bnsh` | show the names inside |
 | everything else | hex editor |
-
-</details>
-
-<details>
-<summary><b>Another screenshot: the offset list</b></summary>
-
-![Searchable list of known offsets](assets/screenshots/offsets.png)
 
 </details>
 
@@ -98,8 +170,8 @@ You don't need Rust if you download the program. The mod template is built in.
 
 ## Good to know
 
-- Code mods only fit the game versions they were made for. The template and Easy mode know **1.0.0** and **1.2.1**, one build runs on both. 1.2.1 was only checked in the code and not in the game.
-- Offsets for 1.2.1 are listed too, but most of them were only checked in the code and not in the game. The list shows how sure each one is.
+- Code mods only fit the game versions they were made for. The template and Easy mode know **1.0.0**, **1.1.0**, **1.1.1**, **1.2.0** and **1.2.1**, one build runs on all of them.
+- Offsets for the later versions are listed too, but most of them were only checked in the code and not in the game. The list shows how sure each one is.
 - Your game files are only read, never changed.
 - The program only goes online when you ask it to.
 
@@ -151,3 +223,5 @@ Code that Purah Studio writes into your mod, like Easy mode functions and the ex
 ## Legal
 
 This is an unofficial fan project. It is not made, supported or approved by Nintendo. *The Legend of Zelda* and *Tears of the Kingdom* are trademarks of Nintendo. This repository contains no game files and no keys. Please only use files from a game you own.
+
+The screenshots show content from the game, which belongs to Nintendo. The Renegade Raider and *Fortnite* belong to Epic Games. The model is only an example and is not included. If you share a mod, make sure you are allowed to share the models in it.

@@ -3,6 +3,7 @@ use std::{
     fmt, fs, io,
     path::{Path, PathBuf},
     sync::Arc,
+    time::SystemTime,
 };
 
 use formats::{
@@ -13,7 +14,7 @@ use formats::{
 
 use crate::write_atomic;
 
-/// Datei im Spiel, `//` trennt Archive: `Pack/Actor/Player.pack.zs//Component/X.bgyml`
+/// Datei im Spiel, nach `//` geht es ins Archiv rein: `Pack/Actor/Player.pack.zs//Component/X.bgyml`
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct GamePath(pub String);
 
@@ -55,7 +56,8 @@ pub struct Entry {
 
 type Result<T> = std::result::Result<T, String>;
 
-/// Spieldateien, darüber die geänderten Dateien des Mods. Geschrieben wird nur in den Mod.
+#[derive(Clone)]
+/// Unten die Spieldateien, darüber die geänderten aus dem Mod. Geschrieben wird immer nur in den Mod.
 pub struct Workspace {
     pub dump: PathBuf,
     pub overlay: Option<PathBuf>,
@@ -76,7 +78,13 @@ impl Workspace {
     }
 
     /// Nur für ganze Spieldateien, nicht in Archiven
-    pub(crate) fn exists(&self, path: &GamePath) -> bool {
+    /// Wo die Datei wirklich liegt, im Mod oder im Dump
+    pub(crate) fn source_file(&self, path: &GamePath) -> Option<PathBuf> {
+        let own = self.overlay_path(&path.0).filter(|p| p.is_file());
+        own.or_else(|| Some(self.dump.join(&path.0)).filter(|p| p.is_file()))
+    }
+
+    pub fn exists(&self, path: &GamePath) -> bool {
         self.is_modified(path) || self.dump.join(path.outer()).is_file()
     }
 
@@ -98,6 +106,14 @@ impl Workspace {
         self.overlay_path(path.outer()).is_some_and(|p| p.exists())
     }
 
+    /// Wann der Mod die Datei zuletzt geändert hat
+    pub fn changed_at(&self, path: &GamePath) -> Option<SystemTime> {
+        fs::metadata(self.overlay_path(path.outer())?)
+            .ok()?
+            .modified()
+            .ok()
+    }
+
     fn load(&self, outer: &str, original: bool) -> Result<Vec<u8>> {
         let own = self
             .overlay_path(outer)
@@ -114,7 +130,7 @@ impl Workspace {
         self.read_from(path, true)
     }
 
-    /// Entpackt Kompression und Archive, das Ergebnis ist die reine Datei.
+    /// Packt alles aus, bis nur noch die Datei selbst übrig ist.
     fn read_from(&self, path: &GamePath, original: bool) -> Result<Vec<u8>> {
         if !path.is_safe() {
             return Err(format!("Invalid path: {path}"));
@@ -144,7 +160,7 @@ impl Workspace {
         self.change(path, Some(data))
     }
 
-    /// Löscht eine Datei aus einem Archiv. Ganze Spieldateien kann ein Mod nur ersetzen.
+    /// Löscht eine Datei aus einem Archiv. Ganze Spieldateien kann ein Mod nur ersetzen, nicht löschen.
     pub fn remove(&self, path: &GamePath) -> Result<()> {
         if !path.0.contains("//") {
             return Err("Only files in archives can be deleted.".into());
@@ -205,7 +221,7 @@ impl Workspace {
         }
     }
 
-    /// Kopiert eine Datei unter neuem Namen in den Mod, die Kompression bleibt gleich.
+    /// Kopiert eine Datei unter neuem Namen in den Mod, gepackt wird sie wie vorher.
     pub fn copy(&self, from: &GamePath, to: &GamePath) -> Result<()> {
         if self.read(to).is_ok() {
             return Err(format!("{to} already exists."));
@@ -213,7 +229,7 @@ impl Workspace {
         self.write(to, self.read(from)?)
     }
 
-    /// Holt das Original zurück. In einem Archiv betrifft das nur diese eine Datei.
+    /// Holt das Original zurück. In einem Archiv gilt das nur für diese eine Datei.
     pub fn reset(&self, path: &GamePath) -> Result<()> {
         let own = self.overlay_path(path.outer());
         let Some(own) = own.filter(|p| path.is_safe() && p.is_file()) else {
@@ -286,8 +302,27 @@ impl Workspace {
         Ok(names)
     }
 
-    /// Trägt größere Dateien in die Größentabelle des Mods ein. Einträge werden nur erhöht:
-    /// zu groß kostet etwas Speicher, zu klein lässt das Spiel abstürzen.
+    /// Macht Modelle heil, an denen das Spiel wegen einer alten Version von hier abstürzt.
+    pub fn repair_models(&self) -> Result<Vec<GamePath>> {
+        let Some(overlay) = &self.overlay else {
+            return Ok(Vec::new());
+        };
+        let mut done = Vec::new();
+        for name in index(overlay).map_err(|e| e.to_string())? {
+            if !name.ends_with(".mc") {
+                continue;
+            }
+            let path = GamePath(name);
+            if let Some(new) = formats::mcpk::repair(&self.read(&path)?) {
+                self.write(&path, new)?;
+                done.push(path);
+            }
+        }
+        Ok(done)
+    }
+
+    /// Trägt größere Dateien in die Größentabelle vom Mod ein. Kleiner mach ich da nie was:
+    /// zu groß frisst nur bisschen Speicher, bei zu klein stürzt das Spiel ab.
     pub fn update_sizes(&self) -> Result<Vec<String>> {
         let Some(overlay) = &self.overlay else {
             return Ok(Vec::new());
@@ -307,6 +342,18 @@ impl Workspace {
         let mut changed = Vec::new();
         for name in index(overlay).map_err(|e| e.to_string())? {
             if name == table.0 || name.ends_with(".rsizetable.zs") {
+                continue;
+            }
+            // beim gelände zählt die gepackte größe, und der name steht mit .zs drin
+            if name.ends_with(".ta.zs") {
+                let size = fs::metadata(overlay.join(&name)).map_err(|e| e.to_string())?;
+                let needed = u32::try_from(size.len().next_multiple_of(32) + 256);
+                let needed = needed.map_err(|_| format!("{name} is too big"))?;
+                let current = restbl.get(&name).unwrap_or(0);
+                if needed > current {
+                    restbl.set(&name, needed);
+                    changed.push(format!("{name}: {current} → {needed} bytes"));
+                }
                 continue;
             }
             let path = GamePath(name);
@@ -372,7 +419,7 @@ impl Workspace {
     }
 }
 
-/// Name in der Größentabelle, dort fehlen die Endungen der Kompression
+/// So heißt sie in der Größentabelle, da fehlt das `.zs` und so
 pub fn size_key(name: &str) -> &str {
     let name = name.strip_suffix(".zs").unwrap_or(name);
     name.strip_suffix(".mc").unwrap_or(name)

@@ -56,7 +56,7 @@ fn line(points: &[Color; 16]) -> (Color, Color) {
     (at(low), at(high))
 }
 
-/// Beste Enden zu schon verteilten Stufen, klassische Ausgleichsrechnung
+/// Die besten Endfarben, wenn die Stufen schon feststehen
 fn refine(points: &[Color; 16], picks: &[usize; 16]) -> Option<(Color, Color)> {
     let (mut aa, mut ab, mut bb) = (0.0f32, 0.0, 0.0);
     let (mut pa, mut pb) = ([0.0f32; 4], [0.0f32; 4]);

@@ -12,7 +12,7 @@ pub enum Value {
     Bool(bool),
     Int(i32),
     U32(u32),
-    /// f32, Vektoren, Farben, Quaternionen und Kurven als rohe Wörter
+    /// f32, Vektoren, Farben, Quaternionen und Kurven, alles einfach roh
     Words(u8, Vec<u32>),
     String(u8, String),
     Buffer(u8, Vec<u8>),

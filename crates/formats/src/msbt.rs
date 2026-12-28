@@ -13,7 +13,7 @@ struct Section {
 }
 
 /// Spieltexte. Solange keine Einträge dazukommen oder verschwinden, bleibt alles außer den
-/// Texten selbst Byte für Byte erhalten.
+/// Texten selbst Byte für Byte gleich.
 pub struct Msbt {
     big: bool,
     header: [u8; 0x20],
@@ -97,7 +97,7 @@ impl Msbt {
         Ok(())
     }
 
-    /// Neuer Eintrag, Eigenschaften kommen von `like`.
+    /// Neuer Eintrag, die Eigenschaften schreib ich von `like` ab.
     pub fn add(&mut self, label: &str, text: &str, like: Option<usize>) -> Result<()> {
         if self.messages.iter().any(|m| m.label == label) {
             return invalid(format!("“{label}” already exists"));
@@ -145,7 +145,7 @@ impl Msbt {
         self.rebuild()
     }
 
-    /// Schreibt Namensverzeichnis und Eigenschaften passend zu den Einträgen neu.
+    /// Schreibt Namen und Eigenschaften neu, damit sie wieder zu den Einträgen passen.
     pub fn rebuild(&mut self) -> Result<()> {
         let groups = match self.reader(b"LBL1") {
             Some(r) => r.offset(0)?.max(1),
@@ -312,7 +312,7 @@ impl Msbt {
     }
 }
 
-/// Steuerzeichen werden zu `{{Gruppe.Typ Parameter}}` und `{{/Gruppe.Typ}}`.
+/// Aus Steuerzeichen wird `{{Gruppe.Typ Parameter}}` und `{{/Gruppe.Typ}}`, dann kann man es lesen.
 fn decode(raw: &[u8], big: bool) -> Result<String> {
     let r = Reader { data: raw, big };
     let mut units = Vec::new();

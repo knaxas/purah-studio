@@ -1,10 +1,14 @@
 pub mod actor;
+pub mod cave;
 pub mod check;
 pub mod combine;
+pub mod connect;
+pub mod create;
 pub mod easy;
 pub mod info;
 pub mod map;
 mod mods;
+pub mod shell;
 mod template;
 pub mod terrain;
 mod workspace;
@@ -131,7 +135,7 @@ impl Settings {
         self.recent.truncate(10);
     }
 
-    /// Eine defekte Datei wird zur Seite gelegt, der zweite Wert ist dann die Meldung dazu.
+    /// Ist die Datei kaputt, leg ich sie zur Seite. Der zweite Wert sagt dann, was los war.
     pub fn load(dir: &Path) -> (Self, Option<String>) {
         let path = dir.join("settings.toml");
         let text = match fs::read_to_string(&path) {

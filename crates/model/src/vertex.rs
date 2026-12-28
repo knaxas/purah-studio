@@ -13,7 +13,7 @@ pub struct Attribute {
 }
 
 impl Format {
-    /// Anzahl und Bits je Komponente
+    /// Wie viele Werte und wie viele Bits jeder davon hat
     fn layout(self) -> Option<(usize, usize)> {
         Some(match self.0 & 0xff {
             0x02 => (1, 8),

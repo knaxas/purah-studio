@@ -2,8 +2,10 @@
 use crate::{Error, Result, bytes::Reader, invalid};
 
 const HEADER: usize = 12;
-/// reicht dem spiel für alles, was hier rauskommt
-const WORK_MEMORY: usize = 0x14_0000;
+/// So viel nimmt das größte Modell im Spiel, das reicht für alles, was hier rauskommt
+const WORK_MEMORY: usize = 2_262_448;
+/// So viel nehmen auch die größten im Spiel
+const CHUNK_MEMORY: usize = 2_154_720;
 /// So viele Dreiecke passen auf jeden Fall in einen Nebenstrom von 128 KB
 const TRIANGLES: usize = 10_000;
 const CHUNK: usize = 0x20000;
@@ -144,16 +146,66 @@ pub fn pack(body: &[u8], triangles: &[Triangles], vertices: &[u8]) -> Result<Vec
     if index_size + vertex_size == 0 {
         return with_section(body, None);
     }
+    let blocks = blocks(triangles, vertices, chunk_size)?;
+    pack_blocks(body, [index_size, vertex_size], blocks)
+}
+
+type Blocks = (usize, usize, Vec<u8>);
+
+fn pack_blocks(body: &[u8], sizes: [usize; 2], blocks: Blocks) -> Result<Vec<u8>> {
+    let [index_size, vertex_size] = sizes;
+    let (first, largest, blocks) = blocks;
+    let mut section = b"FMSH".to_vec();
+    for word in [1, WORK_MEMORY, largest, index_size, vertex_size] {
+        section.extend((word as u32).to_le_bytes());
+    }
+    section.extend([8, 8, 0x86, 0]);
+    section.extend(&(first as u32).to_le_bytes()[..3]);
+    section.extend([0; 3]);
+    section.extend(blocks);
+    with_section(body, Some(&section))
+}
+
+/// Eine `.chunk`-Datei von Höhlen, `room` ist der Platz, den das Spiel dafür freihält.
+pub fn pack_chunk(id: u32, room: usize, vertices: &[u8], indices: &[u16]) -> Result<Vec<u8>> {
+    let list = Triangles {
+        indices: indices.iter().map(|i| u32::from(*i)).collect(),
+        wide: false,
+    };
+    let sizes = [vertices.len(), list.size()];
+    if !sizes[0].is_multiple_of(8) || sizes[0] + sizes[1] > room {
+        return invalid("The meshes do not fit into this file of the cave");
+    }
+    let (first, _, blocks) = blocks(&[list], vertices, chunk_size)?;
+    let mut out = id.to_le_bytes().to_vec();
+    for word in [sizes[0], sizes[1], room, CHUNK_MEMORY] {
+        out.extend((word as u32).to_le_bytes());
+    }
+    out.extend([0x86, 0]);
+    out.extend(&(first as u32).to_le_bytes()[..3]);
+    out.extend([0; 3]);
+    out.extend(blocks);
+    Ok(out)
+}
+
+/// Wie lang der erste und der längste Block ist, und dann alle hintereinander
+fn blocks(
+    triangles: &[Triangles],
+    vertices: &[u8],
+    chunk_size: fn(usize, usize) -> usize,
+) -> Result<Blocks> {
     for list in triangles {
         let limit = if list.wide { 1 << 21 } else { 1 << 16 };
         if !list.indices.len().is_multiple_of(3) || list.indices.iter().any(|&i| i >= limit) {
             return invalid("The mesh has too many vertices");
         }
     }
-    let mut parts = triangles
+    let parts: Vec<_> = triangles
         .iter()
-        .flat_map(|t| t.indices.chunks(TRIANGLES * 3).map(|part| (part, t.wide)));
-    let mut chunks = vertices.chunks(CHUNK);
+        .flat_map(|t| t.indices.chunks(TRIANGLES * 3).map(|part| (part, t.wide)))
+        .collect();
+    let mut chunks = vertices.chunks(chunk_size(vertices.len(), parts.len()));
+    let mut parts = parts.into_iter();
     let mut frames = Vec::new();
     loop {
         let (list, chunk) = (parts.next(), chunks.next());
@@ -176,15 +228,13 @@ pub fn pack(body: &[u8], triangles: &[Triangles], vertices: &[u8]) -> Result<Vec
         packed.push(out);
     }
     let largest = packed.iter().map(Vec::len).max().unwrap_or(0);
-    let mut section = b"FMSH".to_vec();
-    for word in [1, WORK_MEMORY, largest, index_size, vertex_size] {
-        section.extend((word as u32).to_le_bytes());
-    }
-    section.extend([8, 8, 0x86, 0]);
-    section.extend(&(next as u32).to_le_bytes()[..3]);
-    section.extend([0; 3]);
-    section.extend(packed.into_iter().rev().flatten());
-    with_section(body, Some(&section))
+    Ok((next, largest, packed.into_iter().rev().flatten().collect()))
+}
+
+/// Das Spiel will nach jeder Dreiecksliste auch Punkte sehen. Fehlen die, verrutscht alles
+/// danach und dem Modell fehlt z. B. ein Arm, also kriegt jeder Block welche ab.
+fn chunk_size(vertices: usize, parts: usize) -> usize {
+    (vertices / parts.max(1) / 8 * 8).clamp(8, CHUNK)
 }
 
 fn frame(list: Option<(&[u32], bool)>, vertices: &[u8]) -> (Vec<u8>, Vec<u8>) {
@@ -241,6 +291,128 @@ fn frame(list: Option<(&[u32], bool)>, vertices: &[u8]) -> (Vec<u8>, Vec<u8>) {
     (out, bits.reversed())
 }
 
+/// Alte Versionen haben Blöcke ohne Punkte geschrieben, daran stürzt das Spiel ab. Kommt so eine
+/// Datei rein, gibt es sie heil zurück, bei allen anderen `None`.
+pub fn repair(data: &[u8]) -> Option<Vec<u8>> {
+    let package = Package::parse(data).ok()?;
+    let geometry = package.geometry?;
+    let section = data.get(geometry.section..)?;
+    let r = Reader::little(section);
+    let mut size = r.offset(0x1c).ok()? & 0xff_ffff;
+    let mut at = 0x22;
+    let mut lists: Vec<Triangles> = Vec::new();
+    let mut vertices = Vec::new();
+    let (mut is_broken, mut goes_on) = (false, false);
+    while size > 0 {
+        let block = Block::read(section.get(at..at + size)?)?;
+        at += size;
+        size = block.next;
+        is_broken |= block.list.is_some() && block.vertices.is_empty();
+        vertices.extend(block.vertices);
+        if let Some(list) = block.list {
+            let is_full = list.indices.len() == TRIANGLES * 3;
+            match lists.last_mut() {
+                Some(last) if goes_on && last.wide == list.wide => {
+                    last.indices.extend(list.indices);
+                }
+                _ => lists.push(list),
+            }
+            goes_on = is_full;
+        }
+    }
+    let indices: usize = lists.iter().map(|l| l.size().next_multiple_of(8)).sum();
+    let is_whole = at == section.len()
+        && indices == geometry.index_size
+        && vertices.len() == geometry.vertex_size;
+    if !is_broken || !is_whole || vertices.is_empty() {
+        return None;
+    }
+    pack(&package.body, &lists, &vertices).ok()
+}
+
+/// Ein Block, wie ihn `frame` schreibt
+struct Block {
+    next: usize,
+    list: Option<Triangles>,
+    vertices: Vec<u8>,
+}
+
+impl Block {
+    fn read(data: &[u8]) -> Option<Self> {
+        let mut bytes = data.iter().copied();
+        let next = read_low(&mut bytes)?;
+        bytes.next().filter(|b| *b == 0)?;
+        let (_, has_list) = (bytes.next()?, bytes.next()? == 1);
+        let mut head = None;
+        if has_list {
+            let wide = bytes.next()? == 2;
+            bytes.next()?;
+            head = Some((wide, read_high(&mut bytes)?));
+            bytes.next()?;
+        }
+        let count = read_high(&mut bytes)?;
+        let size = count * usize::from(bytes.next()?);
+        bytes.next()?;
+        let mut list = None;
+        if let Some((wide, corners)) = head {
+            let count = read_high(&mut bytes)?;
+            if corners != count * 3 || count > TRIANGLES {
+                return None;
+            }
+            for _ in 0..count {
+                bytes.next().filter(|b| *b == 0xff)?;
+            }
+            read_high(&mut bytes)?;
+            let mut indices = Vec::with_capacity(corners);
+            let mut last = 0i32;
+            for _ in 0..count {
+                bytes.next().filter(|b| *b == 0xff)?;
+                for _ in 0..3 {
+                    let step = read_low(&mut bytes)? as u32;
+                    last = last.wrapping_add((step >> 1) as i32 ^ -((step & 1) as i32));
+                    indices.push(u32::try_from(last).ok()?);
+                }
+            }
+            list = Some(Triangles { indices, wide });
+        }
+        let vertices: Vec<u8> = bytes.by_ref().take(size).collect();
+        let read = Self {
+            next,
+            list,
+            vertices,
+        };
+        // nur was wirklich von hier kommt, die blöcke vom spiel sind anders gepackt
+        let list = read.list.as_ref().map(|l| (&l.indices[..], l.wide));
+        let (mut again, bits) = frame(list, &read.vertices);
+        again.extend(bits);
+        data.ends_with(&again).then_some(read)
+    }
+}
+
+fn read_low(bytes: &mut impl Iterator<Item = u8>) -> Option<usize> {
+    let mut value = 0;
+    for shift in (0..35).step_by(7) {
+        let byte = usize::from(bytes.next()?);
+        value |= (byte & 0x7f) << shift;
+        if byte < 0x80 {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn read_high(bytes: &mut impl Iterator<Item = u8>) -> Option<usize> {
+    let mut value = 0;
+    for _ in 0..5 {
+        let byte = usize::from(bytes.next()?);
+        value = value << 7 | byte & 0x7f;
+        if byte < 0x80 {
+            return Some(value);
+        }
+    }
+    None
+}
+
 /// Neuer Inhalt vorne, die gepackte Geometrie bleibt unangetastet.
 pub fn with_body(data: &[u8], body: &[u8]) -> Result<Vec<u8>> {
     let section = Package::parse(data)?.geometry.map(|g| g.section);
@@ -283,6 +455,34 @@ fn with_section(body: &[u8], section: Option<&[u8]>) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_list_gets_vertices() {
+        for (vertices, parts) in [(654_800, 9), (300, 9), (2_000_000, 3), (72, 9), (100, 0)] {
+            let size = chunk_size(vertices, parts);
+            assert!(size.is_multiple_of(8) && size <= CHUNK);
+            assert!(vertices.div_ceil(size) >= parts, "{vertices} {parts}");
+        }
+    }
+
+    #[test]
+    fn old_models_get_repaired() {
+        let list = |count: u32, wide| Triangles {
+            indices: (0..count * 3).map(|i| i * 7 % 5000).collect(),
+            wide,
+        };
+        let lists = [list(1, false), list(23_614, false), list(1, true)];
+        let vertices: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let good = pack(b"FRES", &lists, &vertices).unwrap();
+        let sizes = [8 + 141_688, vertices.len()].map(|s| s.next_multiple_of(8));
+        let sizes = [sizes[0] + 16, sizes[1]];
+        let old = blocks(&lists, &vertices, |_, _| CHUNK).unwrap();
+        let old = pack_blocks(b"FRES", sizes, old).unwrap();
+        assert!(old != good);
+        assert!(repair(&old).unwrap() == good);
+        assert!(repair(&good).is_none());
+        assert!(repair(&old[..old.len() - 1]).is_none());
+    }
 
     #[test]
     fn body_changes_keep_the_geometry() {

@@ -32,6 +32,10 @@ impl<'a> Reader<'a> {
         self.data.get(at).copied().ok_or(Error::Truncated(at))
     }
 
+    pub fn f32(&self, at: usize) -> Result<f32> {
+        self.u32(at).map(f32::from_bits)
+    }
+
     pub fn offset(&self, at: usize) -> Result<usize> {
         Ok(self.u32(at)? as usize)
     }

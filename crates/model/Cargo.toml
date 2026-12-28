@@ -8,6 +8,13 @@ license.workspace = true
 
 [dependencies]
 formats = { path = "../formats" }
+encoding_rs = "0.8"
+meshopt = "0.7"
+memchr = "2"
+lz4_flex = "1.0"
+roxmltree = "0.21"
 serde_json.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
-
+ufbx = "0.11.8"
+zip = { version = "9.10", default-features = false, features = ["deflate"] }

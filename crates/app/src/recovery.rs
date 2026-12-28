@@ -26,7 +26,7 @@ pub struct Session {
     pub drafts: Vec<Draft>,
 }
 
-/// Sichert ungespeicherte Texte. Jedes Fenster hat seinen eigenen, gesperrten Ordner.
+/// Hebt ungespeicherte Texte auf. Jedes Fenster hat dafür seinen eigenen Ordner und sperrt ihn ab.
 pub struct Recovery {
     dir: PathBuf,
     lock: Option<File>,
@@ -56,7 +56,7 @@ fn clear(dir: &Path, from: usize) {
 }
 
 impl Recovery {
-    /// Liefert auch, was von einem abgestürzten Fenster übrig ist.
+    /// Findet auch, was von einem abgestürzten Fenster noch übrig ist.
     pub fn open(data: &Path) -> (Option<Self>, Vec<Session>) {
         let root = data.join("wiederherstellung");
         let mut found = Vec::new();
@@ -126,7 +126,7 @@ impl Recovery {
         }
     }
 
-    /// Sauberes Ende, es bleibt nichts zum Wiederherstellen liegen
+    /// Ganz normal zugemacht, also bleibt auch nix zum Wiederherstellen liegen
     pub fn finish(&mut self) {
         if let Some((sender, writer)) = self.writer.take() {
             drop(sender);

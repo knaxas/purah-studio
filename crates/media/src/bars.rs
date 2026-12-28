@@ -12,7 +12,7 @@ pub struct Entry {
     pub sound: Option<usize>,
 }
 
-/// Tonsammlung: Namen und Eigenschaften, dahinter die einzelnen BWAV-Dateien
+/// Ein Haufen Töne: vorne Namen und Eigenschaften, dahinter die einzelnen BWAV-Dateien
 #[derive(Clone)]
 pub struct Bars {
     data: Vec<u8>,
@@ -104,7 +104,7 @@ impl Bars {
         slice(&self.data, at, u32_at(&self.data, at + 8)? as usize)
     }
 
-    /// Neuer Eintrag mit den Eigenschaften und dem Ton von einem vorhandenen
+    /// Neuer Eintrag, Eigenschaften und Ton kommen von einem, den es schon gibt
     pub fn add(&self, like: usize, name: &str) -> Result<Vec<u8>> {
         if name.is_empty() || name.contains('\0') {
             return fail("Please enter a name");

@@ -104,8 +104,11 @@ fn setup_with_real_dumps() {
         eprintln!("übersprungen: PURAH_TEST_DUMPS ist nicht gesetzt");
         return;
     };
-    for version in ["1.0.0", "1.2.1"] {
-        run_setup(&Path::new(&root).join(format!("Dump_{version}")), version);
+    for version in project::easy::VERSIONS {
+        let dump = Path::new(&root).join(format!("Dump_{version}"));
+        if dump.is_dir() {
+            run_setup(&dump, version);
+        }
     }
 }
 

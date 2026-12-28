@@ -1,4 +1,4 @@
-//! Führt zwei Änderungen am selben Original zusammen, Eintrag für Eintrag.
+//! Zwei Leute haben am selben Original rumgebaut, hier wird Eintrag für Eintrag eins draus.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::{

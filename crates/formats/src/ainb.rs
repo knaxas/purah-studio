@@ -28,7 +28,7 @@ impl Pool<'_> {
     }
 }
 
-/// Variablen, von AINB und ASB fast gleich gespeichert
+/// Variablen, die speichern AINB und ASB fast gleich
 pub fn variables(pool: &Pool<'_>, at: usize, entry: usize) -> Result<Node> {
     let r = &pool.r;
     let mut out = Fields::default();

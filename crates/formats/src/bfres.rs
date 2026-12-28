@@ -32,7 +32,7 @@ fn names(r: &Reader<'_>, at: usize) -> Result<Vec<String>> {
         .collect()
 }
 
-/// Nur eine Übersicht, was drinsteckt. Bearbeiten kann man das hier nicht.
+/// Zeigt nur, was drinsteckt. Ändern kann man hier nix.
 pub fn read(data: &[u8]) -> Result<Node> {
     let r = Reader::little(data);
     let mut out = Fields::default();

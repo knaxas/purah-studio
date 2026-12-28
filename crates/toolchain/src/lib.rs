@@ -61,7 +61,7 @@ impl ToolId {
         }
     }
 
-    /// Bei diesen reicht ein Aufruf mit `--version` nicht als Beweis.
+    /// Bei denen beweist `--version` noch gar nix.
     pub fn needs_real_test(self) -> bool {
         matches!(self, Self::Devkitpro | Self::Ghidra)
     }
@@ -118,7 +118,7 @@ impl ToolList {
     }
 }
 
-/// Ordner, in die der Editor selbst installieren darf
+/// In diese Ordner darf der Editor selbst was installieren
 #[derive(Clone, Debug)]
 pub struct Folders {
     pub data: PathBuf,

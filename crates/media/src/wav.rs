@@ -2,7 +2,7 @@ use std::f32::consts::PI;
 
 use crate::{Error, Result, fail, slice, u16_at, u32_at};
 
-/// Ein Kanal ist eine Liste von Abtastwerten.
+/// Ein Kanal ist einfach eine lange Liste mit Werten.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Audio {
     pub rate: u32,

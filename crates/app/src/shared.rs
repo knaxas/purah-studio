@@ -84,7 +84,7 @@ impl Shared {
         })
     }
 
-    /// Mod-Vorlage aus den Einstellungen, sonst ein `sample`-Ordner neben den Dumps
+    /// Die Mod-Vorlage aus den Einstellungen, sonst ein `sample`-Ordner neben den Dumps
     pub fn template(&self) -> Option<PathBuf> {
         if let Some(path) = &self.settings.template {
             return Some(path.clone());

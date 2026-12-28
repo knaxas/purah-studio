@@ -135,7 +135,7 @@ fn boolean(doc: &Doc) -> Result<bool> {
     }
 }
 
-/// Ein Nutzer, in seine Teile zerlegt
+/// Ein Nutzer, komplett auseinandergenommen
 struct Parts {
     properties: usize,
     params: usize,
@@ -997,7 +997,7 @@ impl XLink {
         self.add_condition(&raw)
     }
 
-    /// Übernimmt den geänderten Text eines Nutzers.
+    /// Nimmt den geänderten Text von einem Nutzer und baut ihn ein.
     pub fn set_text(&mut self, index: usize, text: &str) -> Result<()> {
         if self.users.get(index).is_none() {
             return invalid("This entry does not exist");

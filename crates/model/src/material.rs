@@ -36,7 +36,7 @@ pub enum Value {
     Whole(Vec<i32>),
     Real(Vec<f32>),
     Switch(Vec<bool>),
-    /// Unbekannte Art, nur zum Anschauen
+    /// Keine Ahnung, was das ist, also nur zum Anschauen
     Raw(Vec<u8>),
 }
 
@@ -190,7 +190,7 @@ fn sheet(source: &Source<'_>, at: usize, names: &Names) -> Result<Sheet> {
     })
 }
 
-/// Setzt einen Wert, der Rest der Datei bleibt, wie er ist.
+/// Ändert genau einen Wert, der Rest der Datei bleibt, wie er ist.
 pub fn set(body: &mut Vec<u8>, entry: &Entry, value: &Value) -> Result<()> {
     let words: Vec<u32> = match (&entry.value, value) {
         (Value::Text(_), Value::Text(text)) => return set_text(body, entry.at, text),
@@ -215,6 +215,8 @@ pub fn set(body: &mut Vec<u8>, entry: &Entry, value: &Value) -> Result<()> {
 }
 
 fn set_text(body: &mut Vec<u8>, at: usize, text: &str) -> Result<()> {
+    // ein leerzeichen am ende sieht keiner, aber das spiel findet die textur dann nicht
+    let text = text.trim();
     if text.is_empty() || text.contains('\0') || text.len() > 0xffff {
         return fail("This name does not work");
     }

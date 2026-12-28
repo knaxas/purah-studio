@@ -1,9 +1,10 @@
-//! Boden verformen mit echten Dateien, sonst übersprungen
+//! Boden verformen mit echten Dateien, ohne die passiert hier nix
 use std::path::PathBuf;
 
 use project::{
     GamePath, Workspace,
-    terrain::{Brush, Terrain, Tool},
+    map::Map,
+    terrain::{Brush, Field, Terrain, Tool},
 };
 
 const PLACE: (f32, f32) = (1875.0, 1250.0);
@@ -92,5 +93,135 @@ fn pictures_of_the_ground_survive() {
             (after - before - 5.0).abs() < 0.1,
             "{field}: {before} {after}"
         );
+    }
+}
+
+/// Hinter der Nummer 59 steckt der Wüstensand, und der ist Bild 56.
+#[test]
+fn ground_numbers_lead_to_the_right_picture() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(ws) = workspace(dir.path()) else {
+        return;
+    };
+    for (name, count) in [("MainField", 126), ("MinusField", 123)] {
+        let grounds = Field::read(&ws, name).unwrap().grounds;
+        assert_eq!(grounds.len(), count);
+        assert_eq!(grounds[59].layer, 56);
+        assert!(grounds.iter().all(|g| g.layer < 121 && g.repeat > 0.0));
+    }
+}
+
+/// Pflanzen wachsen auf dem Boden, auch im Untergrund.
+#[test]
+fn the_ground_has_the_right_height() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(ws) = workspace(dir.path()) else {
+        return;
+    };
+    for (field, plant) in [("MainField", "Obj_Plant_"), ("MinusField", "MinusObj_Tree")] {
+        let mut map = Map::default();
+        let path = format!("Banc/{field}/E-5_Dynamic.bcett.byml.zs");
+        map.open(&ws, &[GamePath(path)]).unwrap();
+        let items = map.items();
+        let plants = items.iter().filter(|i| i.name.starts_with(plant));
+        let mut terrain = Terrain::open(&ws, field).unwrap();
+        let (mut near, mut all) = (0, 0);
+        for plant in plants.take(60) {
+            let [x, y, z] = plant.position;
+            all += 1;
+            near += usize::from((terrain.look(x, z).unwrap().height - y).abs() < 2.0);
+        }
+        assert!(all > 20 && near * 10 > all * 8, "{field}: {near} von {all}");
+    }
+}
+
+/// Alles, was im Spiel in Truhen liegt, muss man auch auswählen können.
+#[test]
+fn everything_from_real_chests_can_be_picked() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(ws) = workspace(dir.path()) else {
+        return;
+    };
+    let goods = project::create::Goods::read(&ws);
+    assert_eq!(goods.names["BombFruit_Bundle_A"], "Bomb Flower x3");
+    let mut count = 0;
+    for folder in ["Banc/MinusField", "Banc/SmallDungeon"] {
+        let files = ws.list(folder).unwrap().into_iter().map(|f| f.path);
+        let files: Vec<_> = files.filter(|p| p.0.ends_with(".bcett.byml.zs")).collect();
+        let mut map = project::map::Map::default();
+        map.open(&ws, &files).unwrap();
+        for item in map.items().iter().filter(|i| i.name.starts_with("TBox")) {
+            count += 1;
+            for (key, all) in [
+                ("Drop__DropActor", &goods.items),
+                ("Drop__DropActor_Attachment", &goods.parts),
+            ] {
+                if let Some(value) = map.dynamic(item.id, key) {
+                    assert!(all.iter().any(|a| a == value), "{key}: {value}");
+                }
+            }
+        }
+    }
+    assert!(count > 300, "nur {count} Truhen");
+}
+
+/// Steht in der Größentabelle zu wenig, lädt das Spiel den Boden nicht und hängt für immer.
+#[test]
+fn changed_ground_still_fits_into_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(ws) = workspace(dir.path()) else {
+        return;
+    };
+    let table = || {
+        let name = "System/Resource/ResourceSizeTable.Product.121.rsizetable.zs";
+        let data = ws.read(&GamePath(name.into())).unwrap();
+        formats::restbl::Restbl::parse(&data).unwrap()
+    };
+    let room = |file: &std::path::Path| {
+        let size = std::fs::metadata(file).unwrap().len();
+        u32::try_from(size.next_multiple_of(32)).unwrap() + 256
+    };
+    let sizes = table();
+    let folder = "TerrainArc/MainField";
+    let root = PathBuf::from(std::env::var_os("PURAH_TEST_DUMPS").unwrap());
+    for file in std::fs::read_dir(root.join("Dump_1.2.1/romfs").join(folder)).unwrap() {
+        let file = file.unwrap().path();
+        let name = file.file_name().unwrap().to_str().unwrap();
+        let known = sizes.get(&format!("{folder}/{name}"));
+        assert_eq!(known, Some(room(&file)), "{name}");
+    }
+
+    let mut terrain = Terrain::open(&ws, "MainField").unwrap();
+    let mut grass = brush(Tool::Grass(0), 45.0);
+    (grass.x, grass.z) = (-177.0, 90.0);
+    let change = terrain.apply(&grass).unwrap();
+    for file in change.files.iter().map(|f| GamePath(f.clone())) {
+        let read = |data| formats::sarc::Sarc::parse(data).unwrap();
+        let (old, new) = (ws.read_original(&file).unwrap(), ws.read(&file).unwrap());
+        let (old, new) = (read(&old), read(&new));
+        let pairs = old.files.iter().zip(&new.files);
+        let cells = pairs.flat_map(|(a, b)| {
+            a.data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(b.data.as_chunks::<4>().0)
+        });
+        let mut cut = 0;
+        for (a, b) in cells {
+            assert_eq!(a[..3], b[..3], "die Farbe soll bleiben");
+            assert!(b[3] <= a[3]);
+            cut += usize::from(b[3] < a[3]);
+        }
+        assert!(cut > 0, "{file:?}");
+    }
+    let grown = ws.update_sizes().unwrap();
+    assert!(!grown.is_empty(), "hier wächst gar nichts");
+    let sizes = table();
+    for file in std::fs::read_dir(dir.path().join("romfs").join(folder)).unwrap() {
+        let file = file.unwrap().path();
+        let name = file.file_name().unwrap().to_str().unwrap();
+        let known = sizes.get(&format!("{folder}/{name}")).unwrap();
+        assert!(known >= room(&file), "{name}: {known}");
     }
 }

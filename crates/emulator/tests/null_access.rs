@@ -1,4 +1,4 @@
-//! Baut eine Kopie der Vorlage mit einem Null-Zugriff und verfolgt die Adresse zur Quellzeile zurück.
+//! Baut einen Mod, der mit Absicht abstürzt, und schaut, ob die richtige Codezeile rauskommt.
 use std::{fs, path::Path, process::Command};
 
 use emulator::crash::{Module, Modules, source_lines};

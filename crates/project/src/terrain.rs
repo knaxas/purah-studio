@@ -8,7 +8,7 @@ use std::{
 use formats::{
     havok,
     sarc::Sarc,
-    terrain::{BORDER, COARSE, Heights, Paint, SIDE, Scene, Tile, Water},
+    terrain::{BORDER, COARSE, Heights, Material, Paint, SIDE, Scene, Tile, Water},
 };
 
 use crate::{GamePath, Workspace, map::Ground};
@@ -112,6 +112,101 @@ fn archive(field: &str, tile: &Tile, ending: &str) -> Option<GamePath> {
     )))
 }
 
+/// Alle Kacheln von einem Gebiet zum Ansehen, jede grobe zeigt auf ihre vier feineren.
+pub struct Field {
+    pub name: String,
+    pub tiles: Vec<Tile>,
+    /// Reihenfolge: Nordwest, Nordost, Südwest, Südost
+    pub children: Vec<[Option<usize>; 4]>,
+    pub grounds: Vec<Material>,
+    pub bottom: f32,
+    pub height: f32,
+}
+
+pub struct Piece {
+    pub heights: Heights,
+    pub paint: Option<Paint>,
+    pub water: Option<Water>,
+}
+
+impl Field {
+    pub fn read(workspace: &Workspace, name: &str) -> Result<Self> {
+        let Terrain { scene, bottom, .. } = Terrain::open(workspace, name)?;
+        let key = |x: f32, z: f32, size: f32| (x.round() as i32, z.round() as i32, size as i32);
+        let tiles = scene.tiles.iter().enumerate();
+        let known: HashMap<_, usize> = tiles.map(|(i, t)| (key(t.x, t.z, t.size), i)).collect();
+        let children = scene.tiles.iter().map(|t| {
+            let (step, half) = (t.size / 4.0, t.size / 2.0);
+            let sides = [(-step, -step), (step, -step), (-step, step), (step, step)];
+            sides.map(|(x, z)| known.get(&key(t.x + x, t.z + z, half)).copied())
+        });
+        Ok(Self {
+            name: name.to_owned(),
+            children: children.collect(),
+            tiles: scene.tiles,
+            grounds: scene.grounds,
+            bottom,
+            height: scene.height,
+        })
+    }
+
+    pub fn metres(&self, value: u16) -> f32 {
+        f32::from(value) * self.height / 65535.0 + self.bottom
+    }
+
+    pub fn piece(&self, workspace: &Workspace, index: usize) -> Result<Piece> {
+        let tile = self.tiles.get(index).ok_or("There is no ground here")?;
+        let read = |ending: &str| {
+            let path = archive(&self.name, tile, ending).ok_or("Broken tile name")?;
+            workspace.read(&GamePath(format!("{}//{}.{ending}", path.0, tile.name)))
+        };
+        let mut heights = Heights::read(&read("hght")?).map_err(text)?;
+        flatten_spikes(&mut heights.values, SIDE);
+        Ok(Piece {
+            heights,
+            paint: read("mate").ok().and_then(|d| Paint::read(&d).ok()),
+            water: read("water.extm").ok().and_then(|d| Water::read(&d).ok()),
+        })
+    }
+}
+
+/// Am Meer sind manche Höhen knapp unter null gerutscht und stehen deshalb ganz oben. Echte
+/// Gipfel erkennt man daran, dass es daneben nicht gleich senkrecht runter geht.
+fn flatten_spikes(values: &mut [u16], side: usize) {
+    const TOP: u16 = 56_000;
+    let mut seen = vec![false; values.len()];
+    for start in 0..values.len() {
+        if seen[start] || values[start] < TOP {
+            continue;
+        }
+        seen[start] = true;
+        let mut spike = vec![start];
+        let mut is_spike = false;
+        let mut next = 0;
+        while let Some(&at) = spike.get(next) {
+            next += 1;
+            let (x, z) = (at % side, at / side);
+            let around = [
+                (x > 0).then(|| at - 1),
+                (x + 1 < side).then_some(at + 1),
+                (z > 0).then(|| at - side),
+                (at + side < values.len()).then_some(at + side),
+            ];
+            for near in around.into_iter().flatten() {
+                if values[near] < TOP {
+                    is_spike |= values[near] < TOP / 2;
+                } else if !seen[near] {
+                    seen[near] = true;
+                    spike.push(near);
+                }
+            }
+        }
+        if is_spike {
+            spike.into_iter().for_each(|at| values[at] = 0);
+        }
+    }
+}
+
 type Work<'a> = &'a (dyn Fn(&Tile, &[u8]) -> Result<Option<Vec<u8>>> + Sync);
 
 pub struct Terrain<'a> {
@@ -120,6 +215,8 @@ pub struct Terrain<'a> {
     scene: Scene,
     /// Im Untergrund ist null nicht der Meeresspiegel.
     bottom: f32,
+    /// Um so viel höher zählt dort die Kollision, das Spiel schiebt sie erst beim Laden runter.
+    lifted: f32,
     /// Die feinsten Kacheln, die gebraucht wurden
     fine: HashMap<String, Heights>,
 }
@@ -132,7 +229,8 @@ impl<'a> Terrain<'a> {
             workspace,
             field,
             scene: Scene::read(&workspace.read(&path)?).map_err(text)?,
-            bottom: if field == "MinusField" { -1100.0 } else { 0.0 },
+            bottom: if field == "MinusField" { -1300.0 } else { 0.0 },
+            lifted: if field == "MinusField" { 200.0 } else { 0.0 },
             fine: HashMap::new(),
         })
     }
@@ -218,11 +316,13 @@ impl<'a> Terrain<'a> {
         let water = water.map(|w| f32::from(w.cells[index(COARSE)][0]));
         Ok(Spot {
             height,
-            material: if paint.blend[i] > 127 {
-                paint.second[i]
-            } else {
-                paint.first[i]
-            },
+            // das oberste bit gehört nicht zur nummer
+            material: 127
+                & if paint.blend[i] > 127 {
+                    paint.second[i]
+                } else {
+                    paint.first[i]
+                },
             water: water.map(|w| w * self.scene.height / 65535.0 + self.bottom),
         })
     }
@@ -408,7 +508,7 @@ impl<'a> Terrain<'a> {
                     // nicht geladene stellen kann man nicht vergleichen
                     if let Some(height) = this.height(v[0] + left, v[2] + up) {
                         count += 1;
-                        fits += usize::from((height - v[1]).abs() < 1.5);
+                        fits += usize::from((height + this.lifted - v[1]).abs() < 1.5);
                     }
                 }
                 // unten sind auch decken und säulen mit drin
@@ -422,7 +522,8 @@ impl<'a> Terrain<'a> {
                     return y;
                 }
                 // was weit über dem boden hängt, bleibt da
-                let far = (y - this.height(x, z).unwrap_or(y)).abs();
+                let ground = this.height(x, z).map_or(y, |h| h + this.lifted);
+                let far = (y - ground).abs();
                 let fade = (by.abs() * 2.0).max(20.0);
                 y + by * (1.0 - (far - 8.0) / fade).clamp(0.0, 1.0)
             });
@@ -569,8 +670,27 @@ fn grass(tile: &Tile, data: &[u8], brush: &Brush, height: u8) -> Result<Option<V
     let mut new = data.to_vec();
     for (i, cell) in new.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let [x, z] = coarse_place(tile, i);
-        let old = f32::from(cell[0]);
-        cell[0] = (old + (f32::from(height) - old) * brush.weight(x, z)).round() as u8;
+        // vorne steht nur die farbe, erst ganz hinten wie hoch es wächst
+        let old = f32::from(cell[3]);
+        cell[3] = (old + (f32::from(height) - old) * brush.weight(x, z)).round() as u8;
     }
     Ok((new != data).then_some(new))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::flatten_spikes;
+
+    #[test]
+    fn only_wrong_peaks_disappear() {
+        let mut sea = [3, 9, 0, 5, 65_530, 65_520, 2, 1, 4];
+        flatten_spikes(&mut sea, 3);
+        assert_eq!(sea, [3, 9, 0, 5, 0, 0, 2, 1, 4]);
+        let mountain = [
+            60_000, 61_000, 60_500, 62_000, 65_000, 64_500, 61_000, 63_000, 60_000,
+        ];
+        let mut same = mountain;
+        flatten_spikes(&mut same, 3);
+        assert_eq!(same, mountain);
+    }
 }

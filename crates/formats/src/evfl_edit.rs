@@ -20,7 +20,7 @@ struct File {
     count: usize,
 }
 
-/// Verzeichnis der Namen neu aufbauen, das ist ein Baum über einzelne Bits.
+/// Baut das Verzeichnis der Namen neu, das ist so ein Baum über einzelne Bits.
 fn directory(names: &[String]) -> Vec<[usize; 3]> {
     let bit = |name: &str, i: i64| -> usize {
         let bytes = name.as_bytes();
@@ -145,7 +145,7 @@ impl File {
         Ok(self.events()? + i * EVENT)
     }
 
-    /// Einfügen vor der Adresstabelle, der abgedeckte Bereich wächst mit.
+    /// Schiebt was vor die Adresstabelle, ihr Bereich wächst einfach mit.
     fn splice(&mut self, at: usize, len: usize, new: &[u8]) -> Result<()> {
         let table = self.m.u32(0x18)?;
         let end = table + 0x1c;

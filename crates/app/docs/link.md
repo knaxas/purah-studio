@@ -81,17 +81,24 @@ void Push(totk::ActorBase* link, const totk::Vec3f& speed) {
 ```
 
 ```cpp top
-volatile bool s_Push = false;
+volatile int s_Push = 0;
 ```
 
 ```cpp input
-if ((held & input::ZL) && (pressed & input::Left)) s_Push = true;
+if ((held & input::ZL) && (pressed & input::Left)) s_Push = 4;
 ```
 
 ```cpp calc
-if (s_Push && s_Player != nullptr) Push(s_Player, totk::Vec3f{0, 20, 0});
-s_Push = false;
+if (s_Push > 0 && s_Player != nullptr) {
+    totk::Vec3f pos = totk::ActorPos(s_Player);
+    pos.y += 0.5f;
+    if (s_Push == 4) game::SetTransform(s_Player, pos, totk::ActorRot(s_Player));
+    else Push(s_Player, totk::Vec3f{0, 20, 0});
+    s_Push = s_Push - 1;
+}
 ```
+
+A push only works in the air, the ground holds Link. That's why we lift him half a meter first and push during the next three frames.
 
 The three numbers are the speed in x, y and z. Here it's straight up.
 

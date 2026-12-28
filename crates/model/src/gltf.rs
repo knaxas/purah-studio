@@ -6,7 +6,9 @@ use serde_json::{Value, json};
 use crate::{
     Error, Model, Result,
     animation::{Animation, Motion, Pose, RATE},
+    clip::Clip,
     fail,
+    figure::{Figure, Joint, Part, mix, position, to_screen, upright},
     import::{Mesh, maps_of},
     math::{self, IDENTITY, Matrix, Vec3},
 };
@@ -385,6 +387,31 @@ pub fn read(path: &Path) -> Result<Scene> {
 }
 
 pub fn parse(data: &[u8], file: impl Fn(&str) -> Result<Vec<u8>>) -> Result<Scene> {
+    open(data, file)?.scene()
+}
+
+pub(crate) fn clips(path: &Path) -> Result<Vec<Clip>> {
+    let error = |e: std::io::Error| Error(format!("{} cannot be read: {e}", path.display()));
+    let data = std::fs::read(path).map_err(error)?;
+    open(&data, |name| {
+        let file = path.parent().unwrap_or(Path::new("")).join(unescape(name));
+        std::fs::read(&file).map_err(|e| Error(format!("{} cannot be read: {e}", file.display())))
+    })?
+    .clips()
+}
+
+/// Dieselbe Datei, aber mit Materialien, Bildern und Knochen
+pub fn figure(path: &Path) -> Result<Figure> {
+    let error = |e: std::io::Error| Error(format!("{} cannot be read: {e}", path.display()));
+    let data = std::fs::read(path).map_err(error)?;
+    let file = |name: &str| {
+        let file = path.parent().unwrap_or(Path::new("")).join(unescape(name));
+        std::fs::read(&file).map_err(|e| Error(format!("{} cannot be read: {e}", file.display())))
+    };
+    open(&data, file)?.figure(file)
+}
+
+fn open(data: &[u8], file: impl Fn(&str) -> Result<Vec<u8>>) -> Result<In> {
     let broken = || Error("This glTF file is damaged".into());
     let word = |at: usize| -> Result<usize> {
         let raw = data.get(at..at + 4).ok_or_else(broken)?;
@@ -405,7 +432,13 @@ pub fn parse(data: &[u8], file: impl Fn(&str) -> Result<Vec<u8>>) -> Result<Scen
         serde_json::from_slice(text).map_err(|e| Error(format!("This is not a glTF file: {e}")))?;
     for name in json["extensionsRequired"].as_array().into_iter().flatten() {
         let name = name.as_str().unwrap_or_default();
-        if !matches!(name, "KHR_texture_transform" | "KHR_mesh_quantization") {
+        let fine = [
+            "KHR_texture_transform",
+            "KHR_mesh_quantization",
+            "EXT_texture_webp",
+        ];
+        if !fine.contains(&name) && !name.starts_with("KHR_materials_") && !name.starts_with("VRM")
+        {
             return fail(format!(
                 "The file uses {name}, which does not work here. Export it without compression"
             ));
@@ -421,7 +454,7 @@ pub fn parse(data: &[u8], file: impl Fn(&str) -> Result<Vec<u8>>) -> Result<Scen
             },
         });
     }
-    In { json, buffers }.scene()
+    Ok(In { json, buffers })
 }
 
 fn unescape(uri: &str) -> String {
@@ -571,24 +604,7 @@ impl In {
 
     fn scene(&self) -> Result<Scene> {
         let nodes = self.list("nodes");
-        let mut parents = vec![None; nodes.len()];
-        for (i, node) in nodes.iter().enumerate() {
-            for child in node["children"].as_array().into_iter().flatten() {
-                if let Some(slot) = number(child).and_then(|c| parents.get_mut(c)) {
-                    *slot = Some(i);
-                }
-            }
-        }
-        let world = |mut i: usize| {
-            let mut m = Self::local(&nodes[i]);
-            // mehr ebenen als knoten kann es nur geben, wenn sich was im kreis dreht
-            for _ in 0..nodes.len() {
-                let Some(parent) = parents[i] else { break };
-                m = math::multiply(&Self::local(&nodes[parent]), &m);
-                i = parent;
-            }
-            m
-        };
+        let (_, worlds) = self.worlds();
         let mut scene = Scene::default();
         for (i, node) in nodes.iter().enumerate() {
             let Some(mesh) = number(&node["mesh"]).and_then(|m| self.list("meshes").get(m)) else {
@@ -600,7 +616,7 @@ impl In {
                 name: name.unwrap_or_default().to_owned(),
                 ..Mesh::default()
             };
-            let m = if skin.is_some() { IDENTITY } else { world(i) };
+            let m = if skin.is_some() { IDENTITY } else { worlds[i] };
             let primitives = mesh["primitives"].as_array();
             for (k, primitive) in primitives.into_iter().flatten().enumerate() {
                 self.primitive(primitive, skin, &m, k == 0, &mut out)?;
@@ -739,7 +755,313 @@ impl In {
         Ok(())
     }
 
+    /// Wo jeder Knoten steht, samt allem darüber
+    fn worlds(&self) -> (Vec<Option<usize>>, Vec<Matrix>) {
+        let nodes = self.list("nodes");
+        let mut parents = vec![None; nodes.len()];
+        for (i, node) in nodes.iter().enumerate() {
+            for child in node["children"].as_array().into_iter().flatten() {
+                if let Some(slot) = number(child).and_then(|c| parents.get_mut(c)) {
+                    *slot = Some(i);
+                }
+            }
+        }
+        let worlds = (0..nodes.len()).map(|mut i| {
+            let mut m = Self::local(&nodes[i]);
+            // mehr ebenen als knoten kann es nur geben, wenn sich was im kreis dreht
+            for _ in 0..nodes.len() {
+                let Some(parent) = parents[i] else { break };
+                m = math::multiply(&Self::local(&nodes[parent]), &m);
+                i = parent;
+            }
+            m
+        });
+        let worlds = worlds.collect();
+        (parents, worlds)
+    }
+
+    fn figure(&self, file: impl Fn(&str) -> Result<Vec<u8>>) -> Result<Figure> {
+        let nodes = self.list("nodes");
+        let (parents, worlds) = self.worlds();
+        let mut figure = Figure::default();
+        for (i, node) in nodes.iter().enumerate() {
+            figure.joints.push(Joint {
+                name: node["name"].as_str().unwrap_or_default().to_owned(),
+                parent: parents[i],
+                at: std::array::from_fn(|k| worlds[i][k][3]),
+            });
+        }
+        let mut pictures: HashMap<usize, Option<usize>> = HashMap::new();
+        for (i, node) in nodes.iter().enumerate() {
+            let Some(mesh) = number(&node["mesh"]).and_then(|m| self.list("meshes").get(m)) else {
+                continue;
+            };
+            let skin = number(&node["skin"]).and_then(|s| self.list("skins").get(s));
+            let joints: Vec<usize> = skin
+                .and_then(|s| s["joints"].as_array())
+                .into_iter()
+                .flatten()
+                .map(|j| number(j).filter(|&j| j < nodes.len()).unwrap_or(0))
+                .collect();
+            let bind = skin.and_then(|s| number(&s["inverseBindMatrices"]));
+            let bind = bind.map(|a| self.values::<16>(a, 0.0)).transpose()?;
+            let moved: Vec<Matrix> = joints
+                .iter()
+                .enumerate()
+                .map(|(k, &joint)| match bind.as_ref().and_then(|b| b.get(k)) {
+                    Some(m) => {
+                        let bind = std::array::from_fn(|r| std::array::from_fn(|c| m[c * 4 + r]));
+                        math::multiply(&worlds[joint], &bind)
+                    }
+                    None => worlds[joint],
+                })
+                .collect();
+            for primitive in mesh["primitives"].as_array().into_iter().flatten() {
+                let mode = number(&primitive["mode"]).unwrap_or(4);
+                let name = node["name"].as_str().or(mesh["name"].as_str());
+                let Some(points) = number(&primitive["attributes"]["POSITION"]) else {
+                    continue;
+                };
+                if mode < 4 {
+                    continue;
+                }
+                let points = self.values::<3>(points, 0.0)?;
+                let count = points.len();
+                let find = |name: &str| number(&primitive["attributes"][name]);
+                let mut weights: Vec<Vec<(usize, f32)>> = vec![Vec::new(); count];
+                let mut set = 0;
+                while let (Some(a), Some(b), Some(_)) = (
+                    find(&format!("JOINTS_{set}")),
+                    find(&format!("WEIGHTS_{set}")),
+                    skin,
+                ) {
+                    let (a, b) = (self.values::<4>(a, 0.0)?, self.values::<4>(b, 0.0)?);
+                    for (list, (a, b)) in weights.iter_mut().zip(a.iter().zip(b)) {
+                        let pairs = a.iter().map(|j| *j as usize).zip(b);
+                        list.extend(pairs.filter(|(j, w)| *w > 0.0 && *j < joints.len()));
+                    }
+                    set += 1;
+                }
+                let places: Vec<Matrix> = weights
+                    .iter()
+                    .map(|list| mix(list, |j| moved[j]).unwrap_or(worlds[i]))
+                    .collect();
+                for list in &mut weights {
+                    match list.is_empty() {
+                        true => list.push((i, 1.0)),
+                        false => list.iter_mut().for_each(|w| w.0 = joints[w.0]),
+                    }
+                }
+                let normals = find("NORMAL")
+                    .map(|a| self.values::<3>(a, 0.0))
+                    .transpose()?;
+                let normals = normals.filter(|n| n.len() == count).map(|normals| {
+                    std::iter::zip(normals, &places)
+                        .map(|(n, m)| math::normalize(math::direction(&upright(m), n)))
+                        .collect()
+                });
+                let mut triangles: Vec<u32> = match number(&primitive["indices"]) {
+                    Some(a) => {
+                        let list = self.values::<1>(a, 0.0)?;
+                        list.iter().map(|v| v[0] as u32).collect()
+                    }
+                    None => (0..count as u32).collect(),
+                };
+                if mode > 4 {
+                    let corner = |k: usize| match (mode, k % 2) {
+                        (5, 0) => [k, k + 1, k + 2],
+                        (5, _) => [k + 1, k, k + 2],
+                        _ => [0, k + 1, k + 2],
+                    };
+                    let all = (0..triangles.len().saturating_sub(2)).flat_map(corner);
+                    triangles = all.map(|k| triangles[k]).collect();
+                }
+                triangles.truncate(triangles.len() / 3 * 3);
+                if triangles.iter().any(|&t| t as usize >= count) {
+                    return fail("This glTF file is damaged");
+                }
+                let mut part = Part {
+                    name: name.unwrap_or_default().to_owned(),
+                    points: std::iter::zip(&points, &places)
+                        .map(|(p, m)| math::point(m, *p))
+                        .collect(),
+                    normals,
+                    map: vec![[0.0; 2]; count],
+                    triangles,
+                    weights,
+                    color: [1.0; 3],
+                    ..Part::default()
+                };
+                self.paint(primitive, &mut part, &mut figure, &mut pictures, &file)?;
+                figure.parts.push(part);
+            }
+        }
+        Ok(figure)
+    }
+
+    fn paint(
+        &self,
+        primitive: &Value,
+        part: &mut Part,
+        figure: &mut Figure,
+        pictures: &mut HashMap<usize, Option<usize>>,
+        file: &impl Fn(&str) -> Result<Vec<u8>>,
+    ) -> Result<()> {
+        let material = number(&primitive["material"]);
+        let Some(material) = material.and_then(|m| self.list("materials").get(m)) else {
+            part.color = [0.8; 3];
+            return Ok(());
+        };
+        part.both_sides = material["doubleSided"].as_bool() == Some(true);
+        let basic = &material["pbrMetallicRoughness"];
+        let gloss = &material["extensions"]["KHR_materials_pbrSpecularGlossiness"];
+        let maps = [
+            (&basic["baseColorTexture"], &basic["baseColorFactor"]),
+            (&gloss["diffuseTexture"], &gloss["diffuseFactor"]),
+            (&material["emissiveTexture"], &material["emissiveFactor"]),
+        ];
+        let none = (
+            &Value::Null,
+            if gloss.is_null() {
+                maps[0].1
+            } else {
+                maps[1].1
+            },
+        );
+        let (texture, factor) = maps.into_iter().find(|m| !m.0.is_null()).unwrap_or(none);
+        if let Some(factor) = factor.as_array() {
+            part.color = std::array::from_fn(|k| {
+                let value = factor.get(k).and_then(Value::as_f64);
+                to_screen(value.unwrap_or(1.0) as f32)
+            });
+        }
+        let Some(index) = number(&texture["index"]) else {
+            return Ok(());
+        };
+        let change = &texture["extensions"]["KHR_texture_transform"];
+        let set = number(&change["texCoord"]).or(number(&texture["texCoord"]));
+        let map = number(&primitive["attributes"][format!("TEXCOORD_{}", set.unwrap_or(0))]);
+        if let Some(map) = map {
+            let map = self.values::<2>(map, 0.0)?;
+            let get = |name: &str, k: usize, other: f32| {
+                change[name][k].as_f64().map_or(other, |v| v as f32)
+            };
+            let (sin, cos) = (change["rotation"].as_f64().unwrap_or(0.0) as f32).sin_cos();
+            let turned = |[u, v]: [f32; 2]| {
+                let (u, v) = (u * get("scale", 0, 1.0), v * get("scale", 1, 1.0));
+                [
+                    cos * u + sin * v + get("offset", 0, 0.0),
+                    cos * v - sin * u + get("offset", 1, 0.0),
+                ]
+            };
+            if map.len() == part.map.len() {
+                part.map = map.into_iter().map(turned).collect();
+            }
+        }
+        let texture = &self.list("textures").get(index).unwrap_or(&Value::Null);
+        let other = &texture["extensions"]["EXT_texture_webp"]["source"];
+        let Some(source) = number(&texture["source"]).or(number(other)) else {
+            return Ok(());
+        };
+        if let Some(known) = pictures.get(&source) {
+            part.picture = *known;
+            return Ok(());
+        }
+        let broken = || Error("This glTF file is damaged".into());
+        let image = self.list("images").get(source).ok_or_else(broken)?;
+        let data = match (image["uri"].as_str(), number(&image["bufferView"])) {
+            (Some(uri), _) => match uri.strip_prefix("data:") {
+                Some(rest) => Some(base64(rest.split_once(',').ok_or_else(broken)?.1)?),
+                None => file(uri).ok(),
+            },
+            (None, Some(view)) => {
+                let view = self.list("bufferViews").get(view).ok_or_else(broken)?;
+                let buffer = number(&view["buffer"]).and_then(|b| self.buffers.get(b));
+                let start = number(&view["byteOffset"]).unwrap_or(0);
+                let end = start + number(&view["byteLength"]).unwrap_or(0);
+                let data = buffer.and_then(|b| b.get(start..end));
+                Some(data.ok_or_else(broken)?.to_vec())
+            }
+            _ => None,
+        };
+        if data.is_none() {
+            let name = image["uri"].as_str().unwrap_or_default();
+            let note = format!("The picture {name} was not found. Put it next to the file");
+            figure.notes.push(note);
+        }
+        part.picture = data.map(|data| {
+            figure.pictures.push(data);
+            figure.pictures.len() - 1
+        });
+        pictures.insert(source, part.picture);
+        Ok(())
+    }
+
+    fn clips(&self) -> Result<Vec<Clip>> {
+        let (parents, rest) = self.worlds();
+        let nodes = self.list("nodes");
+        let joints: Vec<Joint> = (0..nodes.len())
+            .map(|i| Joint {
+                name: nodes[i]["name"].as_str().unwrap_or_default().to_owned(),
+                parent: parents[i],
+                at: position(&rest[i]),
+            })
+            .collect();
+        // eltern kommen in der datei nicht immer zuerst
+        let mut order: Vec<usize> = (0..nodes.len()).collect();
+        let deep = |mut i: usize| {
+            let mut count = 0;
+            while let Some(parent) = parents[i].filter(|_| count < nodes.len()) {
+                (i, count) = (parent, count + 1);
+            }
+            count
+        };
+        order.sort_by_key(|&i| deep(i));
+        let mut out = Vec::new();
+        for animation in self.list("animations") {
+            let motions = self.moves(animation)?;
+            let count = motions.iter().map(|m| m.1.len()).max().unwrap_or(0);
+            if count < 2 {
+                continue;
+            }
+            let motions: HashMap<usize, Vec<Pose>> = motions.into_iter().collect();
+            let frames = (0..count).map(|frame| {
+                let mut worlds = rest.clone();
+                for &i in &order {
+                    let local = match motions.get(&i) {
+                        Some(poses) => {
+                            let pose = poses[frame.min(poses.len() - 1)];
+                            math::compose(pose.scale, pose.rotation, pose.position)
+                        }
+                        None => Self::local(&nodes[i]),
+                    };
+                    worlds[i] = match parents[i] {
+                        Some(parent) => math::multiply(&worlds[parent], &local),
+                        None => local,
+                    };
+                }
+                worlds
+            });
+            out.push(Clip {
+                name: animation["name"].as_str().unwrap_or_default().to_owned(),
+                joints: joints.clone(),
+                rest: rest.clone(),
+                frames: frames.collect(),
+            });
+        }
+        Ok(out)
+    }
+
     fn motions(&self, animation: &Value) -> Result<Vec<Motion>> {
+        let nodes = self.list("nodes");
+        let all = self.moves(animation)?.into_iter().map(|(i, poses)| Motion {
+            bone: nodes[i]["name"].as_str().unwrap_or_default().to_owned(),
+            poses,
+        });
+        Ok(all.collect())
+    }
+
+    fn moves(&self, animation: &Value) -> Result<Vec<(usize, Vec<Pose>)>> {
         struct Channel {
             node: usize,
             path: String,
@@ -799,10 +1121,7 @@ impl In {
                     }
                 }
             }
-            out.push(Motion {
-                bone: node["name"].as_str().unwrap_or_default().to_owned(),
-                poses,
-            });
+            out.push((index, poses));
         }
         Ok(out)
     }

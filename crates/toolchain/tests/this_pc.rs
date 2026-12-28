@@ -1,4 +1,4 @@
-//! Läuft nur mit PURAH_TEST_TOOLS=1, weil es echte Installationen braucht.
+//! Läuft nur mit PURAH_TEST_TOOLS=1, weil dafür alles echt installiert sein muss.
 use std::{collections::BTreeMap, path::PathBuf, thread};
 
 use toolchain::{Control, Detector, Folders, State, ToolId, ToolList, look_up, verify};
@@ -89,7 +89,7 @@ fn offers_are_complete() {
     assert!(matches!(found[python].state, State::Incomplete(_)));
 }
 
-/// Kompletter Durchlauf mit einem kleinen ELF. PURAH_TEST_ELF ist zum Beispiel eine code.elf.
+/// Einmal komplett durch mit einem kleinen ELF. PURAH_TEST_ELF ist zum Beispiel eine code.elf.
 #[test]
 fn ghidra_exports_functions_and_code() {
     let Some(elf) = std::env::var_os("PURAH_TEST_ELF").map(PathBuf::from) else {

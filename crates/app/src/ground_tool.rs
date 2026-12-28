@@ -70,7 +70,7 @@ impl Default for Shaper {
             level: None,
             material: 0,
             water: 100.0,
-            grass: 40,
+            grass: 0,
             job: None,
             message: None,
             undo: Vec::new(),
@@ -240,7 +240,10 @@ impl Shaper {
                 ui.add(DragValue::new(&mut self.water).speed(0.1).suffix(" m"));
                 ui.weak("Only where the game already has water data nearby. Changes the look, swimming areas are separate.");
             }
-            Kind::Grass => _ = ui.add(DragValue::new(&mut self.grass)),
+            Kind::Grass => {
+                ui.add(DragValue::new(&mut self.grass));
+                ui.weak("0 removes the grass, 255 is fully grown.");
+            }
         }
         let free = self.job.is_none();
         let can_write = workspace.overlay.is_some();

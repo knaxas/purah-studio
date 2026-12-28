@@ -1,4 +1,4 @@
-//! Kleine YAML-Teilmenge als Textform für alle Parameterformate. Typen stehen als Tag davor (`!u32 5`).
+//! Bisschen YAML, so sehen hier alle Werte als Text aus. Der Typ steht als Tag davor (`!u32 5`).
 use std::fmt::Write;
 
 use crate::{Error, Result};

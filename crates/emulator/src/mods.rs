@@ -14,7 +14,7 @@ pub struct Collision {
     pub mods: Vec<String>,
 }
 
-/// Alle Mods eines Emulators und alles, was mehr als einer davon anfasst
+/// Alle Mods von einem Emulator und alles, wo sich mehrere davon in die Quere kommen
 pub fn scan(folder: &Path) -> (Vec<Installed>, Vec<Collision>) {
     let mut mods = Vec::new();
     let mut owners: BTreeMap<String, Vec<String>> = BTreeMap::new();

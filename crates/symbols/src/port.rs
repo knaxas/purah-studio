@@ -1,4 +1,4 @@
-//! Überträgt Offsets auf andere Spielversionen, Vorbild ist port_offsets.py.
+//! Sucht Offsets in anderen Spielversionen wieder, abgeschaut von port_offsets.py.
 use std::collections::BTreeMap;
 
 use crate::{Function, Nso};
@@ -28,7 +28,7 @@ pub struct Port {
 pub struct Porter<'a> {
     pub from: &'a Nso,
     pub to: &'a Nso,
-    /// Funktionen der Ausgangsversion, nach Offset sortiert
+    /// Funktionen von der alten Version, nach Offset sortiert
     pub functions: &'a [Function],
 }
 
@@ -79,7 +79,7 @@ fn masks(words: &[u32], loose: bool) -> Vec<u32> {
         .collect()
 }
 
-/// Einziger Treffer und wie viele Befehle ab dort übereinstimmen
+/// Der einzige Treffer und wie viele Befehle ab da gleich sind
 fn find(text: &[u32], words: &[u32], masks: &[u32]) -> Option<(usize, usize)> {
     let same = |at: usize, n: usize| {
         text.get(at + n)
@@ -146,7 +146,7 @@ impl Porter<'_> {
         }
     }
 
-    /// Rät die Art: Adressen außerhalb des Codes sind Daten, Funktionsanfänge Funktionen.
+    /// Rät, was es ist: alles außerhalb vom Code sind Daten, der Rest Funktionen.
     pub fn kind_of(&self, offset: u32) -> Kind {
         if self.from.instruction(offset).is_none() {
             Kind::Data
@@ -179,7 +179,7 @@ impl Porter<'_> {
             })
     }
 
-    /// Hat sich die Funktion selbst geändert, verraten ihre Aufrufer die neue Adresse.
+    /// Wurde an der Funktion selbst was geändert, verraten alle, die sie aufrufen, wo sie jetzt ist.
     fn callers(&self, offset: u32) -> Option<Port> {
         let calls = self.from.text.iter().enumerate().filter_map(|(i, w)| {
             let at = self.from.text_start + i as u32 * 4;

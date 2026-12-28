@@ -1,8 +1,17 @@
 //! Läuft nur mit echten Spieldateien: PURAH_TEST_DUMPS zeigt auf den Ordner mit den Dumps
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use formats::havok;
-use model::{Model, animation, collision, gltf, math};
+use model::{
+    Model, animation,
+    cave::Cave,
+    collision,
+    figure::{Figure, Fit},
+    gltf, math, unpack,
+};
 
 fn folder() -> Option<PathBuf> {
     let dumps = std::env::var_os("PURAH_TEST_DUMPS")?;
@@ -60,6 +69,11 @@ fn models_survive_a_round_trip() {
                     again.triangles(new, 0).unwrap(),
                     "{what}"
                 );
+                let corners = again.triangles(new, 0).unwrap().len();
+                for lod in &new.lods {
+                    let drawn: usize = lod.parts.iter().map(|part| part.1).sum();
+                    assert_eq!(drawn, corners, "{what}: so viel malt das Spiel");
+                }
                 let a = model.placed(old, "_p0", true).unwrap();
                 let b = again.placed(new, "_p0", true).unwrap();
                 let size = a.iter().flatten().fold(0.01f32, |m, v| m.max(v.abs()));
@@ -159,7 +173,11 @@ fn material_values_can_be_changed() {
                 other => other.clone(),
             };
             if !matches!(entry.value, Value::Raw(_)) {
-                material::set(&mut body, entry, &entry.value).unwrap();
+                let typed = match &entry.value {
+                    Value::Text(name) => Value::Text(format!("{name} ")),
+                    other => other.clone(),
+                };
+                material::set(&mut body, entry, &typed).unwrap();
             }
         }
         let packed = formats::mcpk::with_body(&data, &body).unwrap();
@@ -221,4 +239,264 @@ fn collisions_survive_a_round_trip() {
         count += 1;
     }
     assert!(count > 50);
+}
+
+/// Jede Höhle lässt sich lesen, und die Netze liegen genau da, wo ihre Kästen sind.
+#[test]
+fn caves_fit_into_their_boxes() {
+    let Some(root) = std::env::var_os("PURAH_TEST_DUMPS") else {
+        eprintln!("übersprungen: PURAH_TEST_DUMPS ist nicht gesetzt");
+        return;
+    };
+    for version in ["1.0.0", "1.1.1", "1.2.1"] {
+        let folder = Path::new(&root).join(format!("Dump_{version}/romfs/Cave/cave017"));
+        let Ok(list) = fs::read_dir(&folder) else {
+            continue;
+        };
+        let mut names: Vec<_> = list.flatten().map(|e| e.path()).collect();
+        names.sort();
+        let (mut count, mut drawn) = (0, 0);
+        for path in names {
+            let file = path.join("C.crbin");
+            let Ok(data) = fs::read(&file) else {
+                continue;
+            };
+            let name = path.display();
+            let cave = Cave::parse(&data).unwrap_or_else(|e| panic!("{name}: {e}"));
+            count += 1;
+            if count % if version == "1.1.1" { 12 } else { 80 } != 0 || unpack::program().is_none()
+            {
+                continue;
+            }
+            let folder = path.join(format!("C.crbin.{:08x}", cave.id));
+            let load = |i: usize| Ok(fs::read(folder.join(format!("{i:06}.chunk"))).unwrap());
+            let meshes = cave
+                .meshes(load, None, false)
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let (low, high) = cave.bounds();
+            let points: Vec<_> = meshes.iter().flat_map(|m| &m.points).collect();
+            assert!(!points.is_empty(), "{name}");
+            for k in 0..3 {
+                let min = points.iter().map(|p| p[k]).fold(f32::MAX, f32::min);
+                let max = points.iter().map(|p| p[k]).fold(f32::MIN, f32::max);
+                assert!((min - low[k]).abs() < 0.5, "{name}: {min} statt {}", low[k]);
+                assert!(
+                    (max - high[k]).abs() < 0.5,
+                    "{name}: {max} statt {}",
+                    high[k]
+                );
+            }
+            let part = cave.meshes(load, Some(cave.chunks - 1), false).unwrap();
+            assert!(!part.is_empty(), "{name}");
+            drawn += 1;
+        }
+        println!("{version}: {count} Höhlen, {drawn} davon mit Netz");
+    }
+}
+
+/// Alles aus dem Untergrund liegt in den Kästen, die das Spiel dafür hat.
+#[test]
+fn the_depths_fit_into_their_boxes() {
+    let Some(root) = std::env::var_os("PURAH_TEST_DUMPS") else {
+        eprintln!("übersprungen: PURAH_TEST_DUMPS ist nicht gesetzt");
+        return;
+    };
+    for version in ["1.0.0", "1.1.1", "1.2.1"] {
+        let folder = Path::new(&root).join(format!("Dump_{version}/romfs/Cave/cave017"));
+        let folder = folder.join("MinusField/Full");
+        let Ok(data) = fs::read(folder.join("C.crbin")) else {
+            continue;
+        };
+        let cave = Cave::parse(&data).unwrap();
+        assert!(cave.is_depths());
+        let files = folder.join(format!("C.crbin.{:08x}", cave.id));
+        let load = |i: usize| Ok(fs::read(files.join(format!("{i:06}.quad"))).unwrap());
+        let (low, high) = cave.bounds();
+        let inside = |meshes: &[model::Mesh]| {
+            let mut points = meshes.iter().flat_map(|m| &m.points);
+            points.all(|p| (0..3).all(|k| p[k] > low[k] - 1.0 && p[k] < high[k] + 1.0))
+        };
+        let count =
+            |meshes: &[model::Mesh]| meshes.iter().map(|m| m.triangles.len() / 3).sum::<usize>();
+        let rough = cave.meshes(load, None, false).unwrap();
+        assert!(inside(&rough) && count(&rough) > 100_000);
+        for number in (0..cave.chunks).step_by(97) {
+            let one = cave.meshes(load, Some(number), false).unwrap();
+            assert!(inside(&one));
+            // manche vierecke stehen in zwei teilen, aber keins fehlt
+            let each = if number < 303 { 2 } else { 32 };
+            assert!(count(&one) >= 4000 * each, "{number}: {}", count(&one));
+        }
+        println!("{version}: {} Dreiecke grob", count(&rough));
+    }
+}
+
+/// Raus als glTF, eine Beule rein, zurück: Alles andere bleibt genau gleich, auch wenn jemand
+/// in Blender alles zu einem Netz verbunden hat.
+#[test]
+fn caves_can_be_replaced() {
+    let Some(folder) = folder() else { return };
+    let caves = folder.parent().unwrap().join("Cave/cave017");
+    for (name, joined) in [("Well_0004", false), ("Cave_Akkala_0003", true)] {
+        let path = caves.join(name);
+        let table = fs::read(path.join("C.crbin")).unwrap();
+        let cave = Cave::parse(&table).unwrap();
+        let file = |i: usize| path.join(format!("C.crbin.{:08x}/{i:06}.chunk", cave.id));
+        let load = |i: usize| Ok(fs::read(file(i)).unwrap());
+        let old = cave.meshes(load, None, true).unwrap();
+        let mut new = gltf::parse(&gltf::simple(&old), nothing).unwrap().meshes;
+        assert!(
+            cave.replace(&table, load, &new).is_err(),
+            "{name}: nichts geändert"
+        );
+        let middle = new[new.len() / 2].points[0];
+        for p in new.iter_mut().flat_map(|m| &mut m.points) {
+            p[1] += (1.0 - distance(*p, middle) / 6.0).max(0.0) * 2.0;
+        }
+        let count = |m: &[model::Mesh]| m.iter().map(|m| m.triangles.len() / 3).sum::<usize>();
+        let wanted = count(&new);
+        let spots = |meshes: &[model::Mesh]| {
+            let corners = meshes
+                .iter()
+                .flat_map(|m| m.triangles.iter().map(|i| m.points[*i as usize]));
+            let mut all: Vec<_> = corners
+                .map(|p| p.map(|v| (v * 10.0).round() as i32))
+                .collect();
+            all.sort_unstable();
+            all
+        };
+        let goal = spots(&new);
+        if joined {
+            let mut all = model::Mesh::default();
+            for mesh in &new {
+                let first = all.points.len() as u32;
+                all.points.extend(&mesh.points);
+                all.triangles
+                    .extend(mesh.triangles.iter().map(|i| i + first));
+            }
+            new = vec![all];
+        }
+        let changed = cave.replace(&table, load, &new).unwrap();
+        assert!(changed.cells < 9, "{name}: {} Zellen", changed.cells);
+        let again = Cave::parse(&changed.table).unwrap();
+        let load = |i: usize| match changed.chunks.iter().find(|c| c.0 == i) {
+            Some((_, data)) => Ok(data.clone()),
+            None => load(i),
+        };
+        let back = again.meshes(load, None, true).unwrap();
+        assert!(
+            count(&back) + 10 > wanted && count(&back) <= wanted,
+            "{name}"
+        );
+        let back = spots(&back);
+        let wrong = goal.iter().filter(|p| {
+            let near = |k: i32| [p[0] + k / 9 - 1, p[1] + k / 3 % 3 - 1, p[2] + k % 3 - 1];
+            !(0..27).any(|k| back.binary_search(&near(k)).is_ok())
+        });
+        assert_eq!(wrong.count(), 0, "{name}");
+    }
+}
+
+/// Eine Figur mit eigenen Längen steckt genau in ihren Knochen, nichts wird gestreckt.
+#[test]
+fn own_shape_keeps_the_lengths() {
+    let Some(folder) = folder() else { return };
+    let open = |name: &str| {
+        let data = fs::read(folder.join(name)).unwrap();
+        Model::open(&data).unwrap().remove(0)
+    };
+    let own = open("Npc_Ganondorf_Human.Npc_Ganondorf_Human_Battle.bfres.mc");
+    let template = open("Enemy_Bokoblin.Bokoblin_Red.bfres.mc");
+    let figure = Figure::of(&own, |_| None).unwrap();
+    let model = figure.stretch_bones(&template).unwrap().unwrap();
+    let long = |m: &Model, a: &str, b: &str| {
+        let at = |name: &str| {
+            let bone = m.bones.iter().find(|b| b.name == name).unwrap();
+            [0, 1, 2].map(|k| bone.world[k][3])
+        };
+        distance(at(a), at(b))
+    };
+    for side in ["L", "R"] {
+        let ratio = |m: &Model| {
+            let [leg, knee, foot] = ["Leg_1", "Leg_2", "Ankle"].map(|n| format!("{n}_{side}"));
+            let [arm, elbow, hand] = ["Arm_1", "Arm_2", "Wrist"].map(|n| format!("{n}_{side}"));
+            let legs = long(m, &leg, &knee) + long(m, &knee, &foot);
+            (long(m, &arm, &elbow) + long(m, &elbow, &hand)) / legs
+        };
+        let (a, b, c) = (ratio(&own), ratio(&model), ratio(&template));
+        assert!((a - b).abs() < 0.01 && (a - c).abs() > 0.1, "{a} {b} {c}");
+    }
+    let fitted = figure.fit(&model, &Fit::OWN).unwrap();
+    assert!(fitted.rigged && !fitted.long_arms);
+}
+
+/// Knochen unverändert zurückschreiben darf nichts ändern, sonst stimmt eine Stelle nicht.
+#[test]
+fn bones_can_be_written_back() {
+    let mut count = 0;
+    for file in files(".bfres.mc", 40) {
+        let Ok(models) = Model::open(&fs::read(&file).unwrap()) else {
+            continue;
+        };
+        let Some(mut model) = models.into_iter().next().filter(|m| !m.bones.is_empty()) else {
+            continue;
+        };
+        let old = model.body().to_vec();
+        model.write_bones().unwrap();
+        let floats = |data: &[u8]| -> Vec<f32> {
+            let all = data.as_chunks::<4>().0.iter();
+            all.map(|raw| f32::from_le_bytes(*raw)).collect()
+        };
+        for (a, b) in floats(&old).into_iter().zip(floats(model.body())) {
+            let same = a.to_bits() == b.to_bits() || (a - b).abs() < 2e-3 * a.abs().max(1.0);
+            assert!(same, "{}: {a} wird {b}", file.display());
+        }
+        count += 1;
+    }
+    println!("{count} Skelette");
+}
+
+/// Spielanimation als glTF raus und über den Weg für fremde Dateien wieder rein: Jeder Knochen
+/// muss in jedem Bild am selben Platz stehen.
+#[test]
+fn foreign_animations_match_by_bone_name() {
+    let Some(folder) = folder() else { return };
+    let dictionaries = formats::zs::Dictionaries::from_romfs(folder.parent().unwrap()).unwrap();
+    let mut count = 0;
+    for (name, own) in [
+        ("Enemy_Bokoblin", "Bokoblin_Red"),
+        ("Enemy_Bokoblin_Boss", "Enemy_Bokoblin_Boss"),
+    ] {
+        let data = fs::read(folder.join(format!("{name}.{own}.bfres.mc"))).unwrap();
+        let moves = fs::read(folder.join(format!("{name}_Animation.anim.bfres.zs"))).unwrap();
+        let moves = dictionaries.decompress(&moves).unwrap();
+        let models = Model::open(&data).unwrap();
+        let model = &models[0];
+        let all = animation::read(&moves).unwrap();
+        let walk = all.iter().find(|a| a.name.contains("Walk")).unwrap();
+        let file = std::env::temp_dir().join(format!("purah-{name}-{}.vrm", std::process::id()));
+        let glb = gltf::export(model, std::slice::from_ref(walk), |_| None).unwrap();
+        std::fs::write(&file, glb).unwrap();
+        let known = [walk.name.as_str()];
+        let new = model::scene::motions_for(&file, &known, None, Some(model));
+        let meshes = model::scene::meshes_for(&file, model);
+        std::fs::remove_file(&file).unwrap();
+        let new = new.unwrap();
+        let data = animation::replace(&moves, &new[0].0, &new[0].1).unwrap();
+        let again = animation::read(&data).unwrap();
+        let again = again.iter().find(|a| a.name == walk.name).unwrap();
+        for frame in 0..walk.frames {
+            let old = walk.world(&model.bones, frame as f32);
+            let new = again.world(&model.bones, frame as f32);
+            for (i, (a, b)) in old.iter().zip(&new).enumerate() {
+                let far = distance([a[0][3], a[1][3], a[2][3]], [b[0][3], b[1][3], b[2][3]]);
+                assert!(far < 0.02, "{name} {}: {far}", model.bones[i].name);
+            }
+        }
+        // und die netze passen auch ohne den genauen weg
+        let (_, report) = model.replace_meshes(&meshes.unwrap()).unwrap();
+        assert_eq!(report.replaced.len(), model.shapes.len(), "{name}");
+        count += 1;
+    }
+    assert!(count > 0, "Kein Modell gefunden");
 }

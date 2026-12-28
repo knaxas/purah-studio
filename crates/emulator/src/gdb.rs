@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Verbindung zum GDB-Stub des Emulators
+/// Die Leitung zum GDB-Stub vom Emulator
 pub struct Gdb {
     stream: TcpStream,
     buffer: Vec<u8>,
@@ -140,7 +140,7 @@ impl Gdb {
         }
     }
 
-    /// Meldet `true`, sobald das Spiel an einem Haltepunkt oder Fehler steht.
+    /// `true`, sobald das Spiel an einem Haltepunkt oder Fehler hängt.
     pub fn poll_stop(&mut self) -> io::Result<bool> {
         if !self.is_running {
             return Ok(false);
@@ -189,7 +189,7 @@ impl Gdb {
         self.expect_ok(&format!("{sign}{number},{address:x},{len:x}"))
     }
 
-    /// Die Modul-Liste des Stubs. Kennt er den Befehl nicht, kommt einfach nichts zurück.
+    /// Fragt den Stub nach seinen Modulen. Kennt er den Befehl nicht, kommt einfach nix zurück.
     pub fn module_info(&mut self) -> io::Result<String> {
         let text: String = "get info".bytes().map(|b| format!("{b:02x}")).collect();
         let mut out = String::new();
@@ -257,7 +257,7 @@ impl Gdb {
         self.expect_ok(&format!("P{number:x}={hex}"))
     }
 
-    /// Aufrufliste über die Frame-Pointer. Rücksprungadressen zeigen auf den Aufruf selbst.
+    /// Wer wen aufgerufen hat, über die Frame-Pointer. Die Adressen zeigen direkt auf den Aufruf.
     pub fn backtrace(&mut self, registers: &Registers) -> io::Result<Vec<u64>> {
         let mut out = vec![registers.pc, registers.x[30].saturating_sub(4)];
         let mut frame = registers.x[29];

@@ -5,7 +5,7 @@ pub enum HookKind {
     Inline,
 }
 
-/// Rückgabetyp und Parameter, wie sie im Callback stehen
+/// Rückgabetyp und Parameter, genau so wie im Callback
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signature {
     pub returns: String,
@@ -129,7 +129,7 @@ impl Hook {
         )
     }
 
-    /// Fügt Definition und Installation in eine main.cpp ein, die wie die Vorlage aufgebaut ist.
+    /// Schreibt den Hook in eine main.cpp und schaltet ihn ein. Sie muss wie die Vorlage aussehen.
     pub fn insert(&self, text: &str) -> Result<String, String> {
         let valid = |c: char| c.is_ascii_alphanumeric() || c == '_';
         if self.name.is_empty()

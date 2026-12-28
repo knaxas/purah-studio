@@ -56,6 +56,16 @@ fn wait_idle(w: &mut Window) {
 }
 
 fn click(w: &mut Window, label: &str) {
+    // rutscht das layout noch, trifft der klick den nachbarn, und der macht vielleicht einen dialog auf
+    let mut old = w.get_by_label(label).rect();
+    for _ in 0..100 {
+        w.step();
+        w.step();
+        let now = w.get_by_label(label).rect();
+        if std::mem::replace(&mut old, now) == now {
+            break;
+        }
+    }
     w.get_by_label(label).click();
     w.step();
     w.step();
@@ -554,6 +564,65 @@ fn pictures_sounds_and_ai_files() {
     wait_for(&mut w, "only be viewed");
 }
 
+/// Zwei Materialfelder direkt hintereinander ändern, und eine neue Textur taucht von selbst auf
+#[test]
+fn material_fields_keep_the_focus_and_new_textures_show_up() {
+    use egui_kittest::kittest::NodeT;
+    let Some(root) = dumps() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    configure(dir.path(), Some((&root, "1.2.1")));
+    let project = create_mod(dir.path(), "Test", ModKind::Romfs, None).unwrap();
+    let mut w = window(dir.path());
+    open(&mut w, &project.root);
+    let ctx = w.ctx.clone();
+    let path = "Model/Weapon_Sword_163.Weapon_Sword_163.bfres.mc";
+    w.state_mut().as_mut().unwrap().open_game(&ctx, path);
+    wait_for(&mut w, "Shader parameters");
+    let value = |w: &Window, value: &str| {
+        let mut all = w.query_all_by_role(Role::TextInput);
+        let node = all.find(|n| n.accesskit_node().value().as_deref() == Some(value));
+        node.map(|n| (n.rect().center(), n.is_focused()))
+    };
+    let press = |w: &mut Window, old: &str| {
+        let (at, _) = value(w, old).unwrap();
+        w.hover_at(at);
+        w.step();
+        w.drag_at(at);
+        w.step();
+        w.drop_at(at);
+        w.step();
+    };
+    press(&mut w, "Weapon_Sword_163_Alb");
+    text(&mut w, "_Purah");
+    press(&mut w, "Weapon_Sword_163_Nrm");
+    for _ in 0..50 {
+        w.step();
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        value(&w, "Weapon_Sword_163_Alb_Purah").is_some(),
+        "Änderung ist weg"
+    );
+    let (_, focused) = value(&w, "Weapon_Sword_163_Nrm").unwrap();
+    assert!(focused, "der Klick ins nächste Feld ging verloren");
+
+    wait_for(&mut w, "Textures not found");
+    let ws = Workspace::open(
+        &root.join("Dump_1.2.1/romfs"),
+        Some(project.root.join("romfs")),
+    )
+    .unwrap();
+    let file = |name: &str| GamePath(format!("TexToGo/{name}.txtg"));
+    ws.copy(
+        &file("Weapon_Sword_163_Alb"),
+        &file("Weapon_Sword_163_Alb_Purah"),
+    )
+    .unwrap();
+    wait(&mut w, "die neue Textur", |w| {
+        w.query_by_label_contains("Textures not found").is_none()
+    });
+}
+
 /// Modell ansehen, Netze aus einer glTF-Datei einsetzen und speichern
 #[test]
 fn models_can_be_viewed_and_replaced() {
@@ -611,17 +680,10 @@ fn the_map_can_be_edited() {
     wait_for(&mut w, "Rotation °");
     click(&mut w, "Duplicate");
     wait_for(&mut w, "2653 objects");
-    click(&mut w, "3D");
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_millis(1500) {
-        thread::sleep(Duration::from_millis(20));
-        w.step();
-    }
     click(&mut w, "Save map");
     wait_for(&mut w, "files saved");
     assert!(project.root.join("romfs").join(path).is_file());
 
-    click(&mut w, "From above");
     click(&mut w, "Shape the ground");
     let press = |w: &mut Window| {
         let pos = w.ctx.content_rect().center();
@@ -647,9 +709,124 @@ fn the_map_can_be_edited() {
     wait_for(&mut w, "files changed");
     let tiles = project.root.join("romfs/TerrainArc/MainField");
     assert!(fs::read_dir(&tiles).unwrap().count() >= 8);
+    wait_idle(&mut w);
     click(&mut w, "Take back");
     wait_for(&mut w, "Taken back");
     assert_eq!(fs::read_dir(&tiles).unwrap().count(), 0);
+}
+
+/// Schrein in 3D laden, eine Kiste mit der Maus ziehen, verdoppeln, löschen, speichern.
+#[test]
+fn the_world_can_be_edited_in_3d() {
+    let Some(root) = dumps() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    configure(dir.path(), Some((&root, "1.2.1")));
+    let project = create_mod(dir.path(), "Test", ModKind::Romfs, None).unwrap();
+    let mut w = window(dir.path());
+    open(&mut w, &project.root);
+    click(&mut w, "View");
+    click(&mut w, "3D map");
+    w.step();
+    let area = |w: &Window, name: &str| {
+        let boxes = w.get_all_by_role(Role::ComboBox);
+        let mut hit = boxes.filter(|b| b.value().is_some_and(|v| v.contains(name)));
+        hit.next().unwrap().click();
+    };
+    area(&w, "All of Hyrule");
+    w.step();
+    // die namen kommen aus den texten vom spiel
+    wait_for(&mut w, "Jochi-iu Shrine");
+    let filter = "Filter shrines and dungeons";
+    w.get_by(|n| n.placeholder() == Some(filter)).focus();
+    w.step();
+    text(&mut w, "jochi");
+    w.step();
+    click(&mut w, "Jochi-iu Shrine (Dungeon001)");
+    click(&mut w, "Load in 3D");
+    let count = |w: &Window| -> Option<usize> {
+        let label = w.query_all_by_label_contains(" objects").next()?;
+        label.value()?.split(' ').next()?.parse().ok()
+    };
+    wait(&mut w, "objekte", |w| count(w).is_some_and(|c| c >= 60));
+    w.get_by_role_and_label(Role::TextInput, "Find").focus();
+    w.step();
+    let name = "DgnObj_Small_BoxIron_B_03";
+    text(&mut w, name);
+    wait(&mut w, name, |w| w.query_by_label(name).is_some());
+    click(&mut w, name);
+    wait_for(&mut w, "Rotation °");
+    wait(&mut w, "modelle", |w| {
+        w.query_all_by_label_contains("loading").next().is_none()
+    });
+    let before = count(&w);
+
+    let middle = w.get_by_label("3D view").rect().center();
+    let mouse = |w: &mut Window, pos, pressed| {
+        w.event(Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        w.step();
+    };
+    w.event(Event::PointerMoved(middle));
+    w.step();
+    mouse(&mut w, middle, true);
+    for i in 1..8 {
+        w.event(Event::PointerMoved(middle + vec2(i as f32 * 10.0, 0.0)));
+        w.step();
+    }
+    mouse(&mut w, middle + vec2(70.0, 0.0), false);
+    click(&mut w, "Duplicate");
+    wait(&mut w, "kopie", |w| count(w) == before.map(|c| c + 1));
+    click(&mut w, "Delete");
+    wait(&mut w, "löschen", |w| count(w) == before);
+
+    let retype = |w: &mut Window, label: &str, new: &str| {
+        w.get_by_role_and_label(Role::TextInput, label).focus();
+        w.step();
+        key(w, Modifiers::COMMAND, Key::A);
+        text(w, new);
+    };
+    let chest = "TBox_Dungeon_Iron";
+    retype(&mut w, "Find", chest);
+    wait(&mut w, chest, |w| w.query_by_label(chest).is_some());
+    click(&mut w, chest);
+    wait_for(&mut w, "Inside");
+    // der name aus dem spiel reicht
+    retype(&mut w, "Inside", "Diamond");
+    wait_for(&mut w, "Diamond  (Item_Ore_A)");
+    // lädt nebenbei was fertig, rutscht die liste, und ein mausklick trifft das diadem daneben
+    w.get_by_label("Diamond  (Item_Ore_A)").click_accesskit();
+    w.step();
+    w.step();
+    click(&mut w, "Save map");
+    wait_for(&mut w, "files saved");
+
+    let banc = "Banc/SmallDungeon/Dungeon001_Static.bcett.byml.zs";
+    let game = root.join("Dump_1.2.1/romfs");
+    let place = |overlay: Option<PathBuf>| {
+        let ws = project::Workspace::open(&game, overlay).unwrap();
+        let mut map = project::map::Map::default();
+        map.open(&ws, &[project::GamePath(banc.into())]).unwrap();
+        let mut hits = map.items().into_iter().filter(|i| i.name == name);
+        let hit = hits.next().unwrap().position;
+        assert!(hits.next().is_none());
+        hit
+    };
+    let (old, new) = (place(None), place(Some(project.root.join("romfs"))));
+    assert!(old != new, "die Kiste steht noch bei {old:?}");
+    let own = project::Workspace::open(&game, Some(project.root.join("romfs"))).unwrap();
+    let mut map = project::map::Map::default();
+    let dynamic = project::GamePath(banc.replace("_Static", "_Dynamic"));
+    map.open(&own, &[project::GamePath(banc.into()), dynamic])
+        .unwrap();
+    let mut items = map.items().into_iter();
+    let id = items.find(|i| i.name == chest).unwrap().id;
+    assert_eq!(map.dynamic(id, "Drop__DropActor"), Some("Item_Ore_A"));
+    let far = (old[0] - new[0]).hypot(old[2] - new[2]);
+    assert!(far < 60.0, "von {old:?} nach {new:?}");
 }
 
 /// Knoten verdoppeln, der Text muss mitziehen, und gespeichert wird die neue Datei.
@@ -715,7 +892,7 @@ fn collisions_links_and_fonts() {
     show(&mut w, &format!("Phive/Shape/Dcc/{shape}"));
     wait_for(&mut w, "3D view");
     click(&mut w, "3D view");
-    wait_for(&mut w, "Replace from glTF …");
+    wait_for(&mut w, "Replace …");
 
     show(&mut w, "ELink2/elink2.Product.110.belnk.zs");
     wait_for(&mut w, "Choose an entry on the left.");
@@ -744,6 +921,52 @@ fn collisions_links_and_fonts() {
         link.find("Accessory_Battery").unwrap(),
     );
     assert_eq!(link.to_text(new).unwrap(), link.to_text(old).unwrap());
+}
+
+/// Die Weltdateien gehen als Text oder 3D auf, und eine Änderung landet im Mod.
+#[test]
+fn caves_and_world_files() {
+    let Some(root) = dumps() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    configure(dir.path(), Some((&root, "1.1.1")));
+    let project = create_mod(dir.path(), "Test", ModKind::Romfs, None).unwrap();
+    let mut w = window(dir.path());
+    open(&mut w, &project.root);
+    let ctx = w.ctx.clone();
+    let show = |w: &mut Window, path: &str, text: &str| {
+        w.state_mut().as_mut().unwrap().open_game(&ctx, path);
+        wait_idle(w);
+        wait_for(w, text);
+    };
+    if model::unpack::program().is_some() {
+        let cave = "Cave/cave017/Cave_Akkala_0000";
+        show(&mut w, &format!("{cave}/C.crbin"), "88197 triangles");
+        let part = format!("{cave}/C.crbin.b0d61890/000006.chunk");
+        show(&mut w, &part, "2805 triangles");
+    }
+    let depths = "Cave/cave017/MinusField/Full/C.crbin";
+    show(&mut w, depths, "The Depths can only be viewed");
+    let tile = format!("{depths}.517a15eb/000000.quad");
+    show(&mut w, &tile, "8192 triangles");
+    let sky = "Env/GameScene.Nin_NX_NVN.genvb.zs//res/master_cdungeon.skybin";
+    show(&mut w, sky, "Sky colors");
+    show(&mut w, "Cull/Cave/Cave_Akkala_0000.bcul.zs", "Culling");
+    show(&mut w, "Ecosystem/FieldMapArea/Sky.beco.zs", "Area map");
+
+    let trees = "Forest/MainField/TreeInfo.blwp.zs";
+    show(&mut w, trees, "Distant trees");
+    key(&mut w, CTRL, Key::F);
+    text(&mut w, "FldObj_AncientStoneTower_A_01");
+    wait_for(&mut w, "1 match");
+    text_into(&mut w, "Ganz_Anderer_Turm");
+    click(&mut w, "Replace all");
+    wait_for(&mut w, "0 matches");
+    key(&mut w, CTRL, Key::S);
+    wait_idle(&mut w);
+    let game = project::Workspace::open(&root.join("Dump_1.1.1/romfs"), None).unwrap();
+    let data = fs::read(project.root.join("romfs").join(trees)).unwrap();
+    let data = game.dictionaries.decompress(&data).unwrap();
+    assert!(data.windows(17).any(|w| w == b"Ganz_Anderer_Turm"));
 }
 
 /// Jedes Kapitel einmal zeichnen, ein Beispiel einsetzen und speichern.
@@ -847,22 +1070,43 @@ fn workshop_creates_and_changes_actors() {
     let mut w = window(dir.path());
     open(&mut w, &project.root);
     click(&mut w, "Workshop");
-    click(&mut w, "New actor");
+    wait_for(&mut w, "Your actors (0)");
+    click(&mut w, "Create something new");
     for _ in 0..30 {
         w.step();
     }
-    fill(&mut w, "Copy of", "Item_Fruit_A");
+    // gefunden wird auch über den namen im spiel
+    fill(&mut w, "Copy of", "apple");
+    click(&mut w, "Item");
+    wait_for(&mut w, "Apple  (Item_Fruit_A)");
+    click(&mut w, "Apple  (Item_Fruit_A)");
+    wait_for(&mut w, "Heals");
     fill(&mut w, "New name", "Purah_Apfel");
     fill(&mut w, "Shown name", "Purahs Apfel");
-    click(&mut w, "Create actor");
+    click(&mut w, "Put it on the map");
+    click(&mut w, "Create");
     wait_idle(&mut w);
-    wait_for(&mut w, "New actor: done");
+    wait_for(&mut w, "Create: done");
+    wait_for(&mut w, "Your actors (1)");
+    wait_for(
+        &mut w,
+        "Purahs Apfel, Anything else, on the map at -178, -91",
+    );
     let dump = root.join("Dump_1.2.1/romfs");
     let ws = Workspace::open(&dump, Some(project.root.join("romfs"))).unwrap();
     let info = ws.read_byml(&ws.table("ActorInfo").unwrap()).unwrap();
     assert!(info.to_text().contains("ActorName: Purah_Apfel\n"));
+    assert!(info.to_text().contains("ModelProjectName: Purah_Apfel\n"));
+    let map = GamePath("Banc/MainField/E-5_Dynamic.bcett.byml.zs".into());
+    let map = ws.read_byml(&map).unwrap().to_text();
+    assert!(map.contains("Gyaml: Purah_Apfel\n"));
 
-    fill(&mut w, "Actor", "Purah_Apfel");
+    // die neuen dateien findet jetzt auch die suche
+    key(&mut w, CTRL, Key::P);
+    text(&mut w, "model/purah_apfel");
+    wait_for(&mut w, "Model/Purah_Apfel.Obj_Fruit_Apple_A_01.bfres.mc");
+    key(&mut w, Modifiers::NONE, Key::Escape);
+
     click(&mut w, "Show values");
     wait_idle(&mut w);
     wait_for(&mut w, "Table PouchActorInfo");
@@ -879,6 +1123,77 @@ fn workshop_creates_and_changes_actors() {
     let pouch = ws.read_byml(&ws.table("PouchActorInfo").unwrap()).unwrap();
     assert!(pouch.to_text().contains("BuyingPrice: 777\n"));
     assert_eq!(ws.check().unwrap(), Vec::<String>::new());
+
+    // mitten im dorf verschwinden gegner wieder
+    let project = create_mod(dir.path(), "Test2", ModKind::Romfs, None).unwrap();
+    let mut w = window(dir.path());
+    open(&mut w, &project.root);
+    click(&mut w, "Workshop");
+    wait_for(&mut w, "Your actors (0)");
+    click(&mut w, "Create something new");
+    for _ in 0..30 {
+        w.step();
+    }
+    fill(&mut w, "Copy of", "Enemy_Bokoblin_Junior");
+    click(&mut w, "Enemy");
+    wait_for(&mut w, "Own model and textures");
+    click(&mut w, "Put it on the map");
+    for _ in 0..200 {
+        w.step();
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(w.query_by_label_contains("Enemies vanish").is_none());
+    for (label, value) in [("East", "-254"), ("North", "67")] {
+        w.get_by_role_and_label(Role::SpinButton, label).click();
+        w.step();
+        w.step();
+        key(&mut w, CTRL, Key::A);
+        text(&mut w, value);
+        key(&mut w, Modifiers::NONE, Key::Enter);
+    }
+    wait_for(&mut w, "Enemies vanish here");
+}
+
+/// Ein Modell von irgendwo aus dem Netz: aussuchen, ansehen, bauen
+#[test]
+fn workshop_takes_foreign_models() {
+    let Some(root) = dumps() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    configure(dir.path(), Some((&root, "1.1.1")));
+    let project = create_mod(dir.path(), "Test", ModKind::Romfs, None).unwrap();
+    let mut w = window(dir.path());
+    open(&mut w, &project.root);
+    click(&mut w, "Workshop");
+    wait_for(&mut w, "Your actors (0)");
+    click(&mut w, "Create something new");
+    for _ in 0..30 {
+        w.step();
+    }
+    fill(&mut w, "Copy of", "Enemy_Bokoblin_Junior");
+    click(&mut w, "Enemy");
+    wait_for(&mut w, "Own model and textures");
+    let file = dir.path().join("kasten.obj");
+    let points = "v -1 0 0\nv 1 0 0\nv 0 3 0\nv 0 0 1\nf 1 2 3\nf 1 4 2\nf 2 4 3\nf 3 4 1\n";
+    std::fs::write(&file, points).unwrap();
+    fill(&mut w, "3D model", &file.display().to_string());
+    wait_for(&mut w, "T-pose");
+    wait_for(&mut w, "Turn Y");
+    fill(&mut w, "New name", "Enemy_Kasten");
+    // das bild schiebt den knopf nach unten raus
+    w.get_by_label("Create").scroll_to_me();
+    for _ in 0..30 {
+        w.step();
+    }
+    click(&mut w, "Create");
+    wait_idle(&mut w);
+    wait_for(&mut w, "Create: done");
+    let romfs = project.root.join("romfs");
+    assert!(romfs.join("TexToGo/Enemy_Kasten_a0.txtg").is_file());
+    assert!(
+        romfs
+            .join("Model/Enemy_Kasten.Bokoblin_Red.bfres.mc")
+            .is_file()
+    );
 }
 
 /// Patches und Cheats landen im fertigen Mod, und in ein Menü kommt ein neues Bild.
@@ -977,7 +1292,7 @@ fn tabs_do_not_pile_up_and_results_are_links() {
     assert!(!has(&w, "vier.txt"));
 
     click(&mut w, "Workshop");
-    click(&mut w, "Where is it used?");
+    w.get_by_label("Where is it used?").click_accesskit();
     for _ in 0..30 {
         w.step();
     }

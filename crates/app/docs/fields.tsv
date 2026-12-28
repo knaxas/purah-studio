@@ -1,46 +1,46 @@
-Actor	name	0x210	0x218	const char*	The actor's name, like "Player" or "Enemy_Bokoblin_Junior".
-Actor	component list	0x220	0x228	pointer	Leads to everything the actor is made of. See the components below.
-Actor	position	0x2ac	0x2b4	Vec3f	Where it is. Good for reading, use game::SetTransform to move it.
-Actor	rotation	0x2b8	0x2c0	Mtx33f	Which way it faces.
-Actor	scale	0x2dc	0x2e4	Vec3f	Its size, 1 is normal.
-Actor	state	0x24	0x24	s32	7 to 11 means it's being deleted, don't touch it anymore.
-Actor	number	0x10	0x10	s32	Its own number while it exists.
-Actor	safe link	0x1a8	0x1a8	pointer	A little note that stays valid even when the actor is gone. +0x40 is the actor, +0x48 its number.
-Actor	map entry (PreActor)	0x368	0x370	pointer	Where it came from in the map files.
-Actor components	0x01 model	0x8	0x8	pointer	What it looks like, with all bones.
-Actor components	0x08 animations	0x40	0x40	pointer	Which animation is playing.
-Actor components	0x0a physics	0x50	0x50	pointer	Falling, rolling, bumping into things.
-Actor components	0x30 chemistry	0x180	0x180	pointer	Fire, ice, electricity, water.
-Actor components	0x39 death	0x1c8	0x1c8	pointer	Is it dead, and why. At +0x20: if the value & 0xe isn't 0, it's dead.
-Actor components	0x41 weapon	0x208	0x208	pointer	Only on weapons, bows and shields. State at +0x3d4, 1 = in the hand, 2 = on the back.
-Actor components	0x46 equipment	0x230	0x230	pointer	What the actor holds and wears.
-Actor components	0x5f life	0x2f8	0x2f8	pointer	Hearts. See below.
-Actor components	0x75 player	0x3a8	0x3a8	pointer	Only on Link: stamina, last safe place and more.
-Actor components	0x88 shootable	0x440	0x440	pointer	Only on arrows and things that get shot. State at +0x24, 2 = flying, 3 = stuck.
-Life component	hearts now	0x1830	0x1830	pointer	Points to a small box, the number is at +0x8 in it. Counted in quarter hearts.
-Life component	all heart containers	0x1838	0x1838	pointer	Same kind of box.
-Life component	yellow hearts	0x1840	0x1840	pointer	Same kind of box. We're not completely sure about this one.
-Life component	hearts broken by gloom	0x1848	0x1848	pointer	Same kind of box.
-Player component	stamina on screen	0x13b4	0x13e4	float	What the green wheel shows.
-Player component	real stamina	0x13cc	0x13fc	float	What the game counts with. Change both.
-Player component	last safe place	0x11b8	0x11e8	Vec3f	Where Link comes back after falling into the abyss.
-Player component	swimming	0x1424	0x1454	u8	& 0x10 isn't 0 while he swims.
-Player component	fall height	0x1429	0x1459	u8	Set bit 4 to measure the fall from here again, so Link doesn't die after a teleport.
-Equipment component	owner	0x18	0x18	pointer	The actor it belongs to.
-Equipment component	weapon, bow, shield	0x20	0x20	links	8 links, 0x18 bytes each. 0 = weapon, 3 = bow, 4 = shield.
-Equipment component	armor	0xe0	0xe0	links	12 links. 9 = head, 10 = body, 11 = legs in the slot numbers.
-World manager	clock	0x98	0x98	pointer	Leads to the clock below.
-World manager	weather object	0xd0	0xd0	pointer	Knows the weather right now.
-Clock	flags	0x8	0x8	u32	2 = take over the time I asked for, 0x200 = blood moon running, 0x800 = blood moon tonight.
-Clock	seconds	0x28	0x28	float	Seconds since midnight. 6:00 is 21600.
-Clock	day	0x2c	0x2c	s32	How many days have passed.
-Clock	wanted seconds	0x48	0x48	float	Write the new time here, then set flag 2.
-Clock	wanted day	0x4c	0x4c	s32	-1 keeps the day.
-Map entry (PreActor)	actor	0x60	0x20	pointer	Empty until the actor is loaded.
-Map entry (PreActor)	map number	0x88	0x88	u64	The same number the map files use. The same for every player.
-Map entry (PreActor)	flags	0x14	0x14	u32	0x20 = chest is open, 0x80 = Korok was found.
-Camera	position	0x38		Vec3f	In the look-at camera, x20 at Inline_CameraCalc.
-Camera	looks at	0x44		Vec3f	The point in the middle of the picture.
-Camera	up	0x50		Vec3f	Which way is up. Turn this for a tilted camera.
-Controller	one controller	0xe98	0xe98	size	There are 9 of them, one after the other.
-Controller	button states	0x58	0x58	16 states	The last 16 states of a controller, newest first.
+Actor	name	0x210	0x218	0x218	0x218	0x218	const char*	The actor's name, like "Player" or "Enemy_Bokoblin_Junior".
+Actor	component list	0x220	0x228	0x228	0x228	0x228	pointer	Leads to everything the actor is made of. See the components below.
+Actor	position	0x2ac	0x2b4	0x2b4	0x2b4	0x2b4	Vec3f	Where it is. Good for reading, use game::SetTransform to move it.
+Actor	rotation	0x2b8	0x2c0	0x2c0	0x2c0	0x2c0	Mtx33f	Which way it faces.
+Actor	scale	0x2dc	0x2e4	0x2e4	0x2e4	0x2e4	Vec3f	Its size, 1 is normal.
+Actor	state	0x24	0x24	0x24	0x24	0x24	s32	7 to 11 means it's being deleted, don't touch it anymore.
+Actor	number	0x10	0x10	0x10	0x10	0x10	s32	Its own number while it exists.
+Actor	safe link	0x1a8	0x1a8	0x1a8	0x1a8	0x1a8	pointer	A little note that stays valid even when the actor is gone. +0x40 is the actor, +0x48 its number.
+Actor	map entry (PreActor)	0x368	0x370	0x370	0x370	0x370	pointer	Where it came from in the map files.
+Actor components	0x01 model	0x8	0x8	0x8	0x8	0x8	pointer	What it looks like, with all bones.
+Actor components	0x08 animations	0x40	0x40	0x40	0x40	0x40	pointer	Which animation is playing.
+Actor components	0x0a physics	0x50	0x50	0x50	0x50	0x50	pointer	Falling, rolling, bumping into things.
+Actor components	0x30 chemistry	0x180	0x180	0x180	0x180	0x180	pointer	Fire, ice, electricity, water.
+Actor components	0x39 death	0x1c8	0x1c8	0x1c8	0x1c8	0x1c8	pointer	Is it dead, and why. At +0x20: if the value & 0xe isn't 0, it's dead.
+Actor components	0x41 weapon	0x208	0x208	0x208	0x208	0x208	pointer	Only on weapons, bows and shields. State at +0x3d4, 1 = in the hand, 2 = on the back.
+Actor components	0x46 equipment	0x230	0x230	0x230	0x230	0x230	pointer	What the actor holds and wears.
+Actor components	0x5f life	0x2f8	0x2f8	0x2f8	0x2f8	0x2f8	pointer	Hearts. See below.
+Actor components	0x75 player	0x3a8	0x3a8	0x3a8	0x3a8	0x3a8	pointer	Only on Link: stamina, last safe place and more.
+Actor components	0x88 shootable	0x440	0x440	0x440	0x440	0x440	pointer	Only on arrows and things that get shot. State at +0x24, 2 = flying, 3 = stuck.
+Life component	hearts now	0x1830	0x1830	0x1830	0x1830	0x1830	pointer	Points to a small box, the number is at +0x8 in it. Counted in quarter hearts.
+Life component	all heart containers	0x1838	0x1838	0x1838	0x1838	0x1838	pointer	Same kind of box.
+Life component	yellow hearts	0x1840	0x1840	0x1840	0x1840	0x1840	pointer	Same kind of box. We're not completely sure about this one.
+Life component	hearts broken by gloom	0x1848	0x1848	0x1848	0x1848	0x1848	pointer	Same kind of box.
+Player component	stamina on screen	0x13b4	0x13e4	0x13e4	0x13e4	0x13e4	float	What the green wheel shows.
+Player component	real stamina	0x13cc	0x13fc	0x13fc	0x13fc	0x13fc	float	What the game counts with. Change both.
+Player component	last safe place	0x11b8	0x11e8	0x11e8	0x11e8	0x11e8	Vec3f	Where Link comes back after falling into the abyss.
+Player component	swimming	0x1424	0x1454	0x1454	0x1454	0x1454	u8	& 0x10 isn't 0 while he swims.
+Player component	fall height	0x1429	0x1459	0x1459	0x1459	0x1459	u8	Set bit 4 to measure the fall from here again, so Link doesn't die after a teleport.
+Equipment component	owner	0x18	0x18	0x18	0x18	0x18	pointer	The actor it belongs to.
+Equipment component	weapon, bow, shield	0x20	0x20	0x20	0x20	0x20	links	8 links, 0x18 bytes each. 0 = weapon, 3 = bow, 4 = shield.
+Equipment component	armor	0xe0	0xe0	0xe0	0xe0	0xe0	links	12 links. 9 = head, 10 = body, 11 = legs in the slot numbers.
+World manager	clock	0x98	0x98	0x98	0x98	0x98	pointer	Leads to the clock below.
+World manager	weather object	0xd0	0xd0	0xd0	0xd0	0xd0	pointer	Knows the weather right now.
+Clock	flags	0x8	0x8	0x8	0x8	0x8	u32	2 = take over the time I asked for, 0x200 = blood moon running, 0x800 = blood moon tonight.
+Clock	seconds	0x28	0x28	0x28	0x28	0x28	float	Seconds since midnight. 6:00 is 21600.
+Clock	day	0x2c	0x2c	0x2c	0x2c	0x2c	s32	How many days have passed.
+Clock	wanted seconds	0x48	0x48	0x48	0x48	0x48	float	Write the new time here, then set flag 2.
+Clock	wanted day	0x4c	0x4c	0x4c	0x4c	0x4c	s32	-1 keeps the day.
+Map entry (PreActor)	actor	0x60	0x20	0x20	0x20	0x20	pointer	Empty until the actor is loaded.
+Map entry (PreActor)	map number	0x88	0x88	0x88	0x88	0x88	u64	The same number the map files use. The same for every player.
+Map entry (PreActor)	flags	0x14	0x14	0x14	0x14	0x14	u32	0x20 = chest is open, 0x80 = Korok was found.
+Camera	position	0x38	0x38	0x38	0x38	0x38	Vec3f	In the look-at camera, x20 at Inline_CameraCalc.
+Camera	looks at	0x44	0x44	0x44	0x44	0x44	Vec3f	The point in the middle of the picture.
+Camera	up	0x50	0x50	0x50	0x50	0x50	Vec3f	Which way is up. Turn this for a tilted camera.
+Controller	one controller	0xe98	0xe98	0xe98	0xe98	0xe98	size	There are 9 of them, one after the other.
+Controller	button states	0x58	0x58	0x58	0x58	0x58	16 states	The last 16 states of a controller, newest first.

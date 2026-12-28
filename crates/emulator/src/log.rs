@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Liest eine wachsende Logdatei mit, jeder Aufruf liefert nur die neuen Zeilen.
+/// Liest ein Log mit, das immer länger wird. Jeder Aufruf gibt nur die neuen Zeilen.
 pub struct Follower {
     pub path: PathBuf,
     position: u64,

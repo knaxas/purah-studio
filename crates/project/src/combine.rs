@@ -1,4 +1,4 @@
-//! Fremde Mods übernehmen, Mods zusammenführen und auf andere Spielversionen bringen
+//! Fremde Mods reinholen, Mods zusammenwerfen und auf andere Spielversionen bringen
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -13,7 +13,7 @@ type Result<T> = std::result::Result<T, String>;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
     pub changed: Vec<String>,
-    /// Unverändert mitgeschleppte Dateien, die der Mod gar nicht braucht
+    /// Dateien, die nur mitgeschleppt wurden und die der Mod gar nicht braucht
     pub unneeded: Vec<String>,
     pub conflicts: Vec<String>,
     pub errors: Vec<String>,

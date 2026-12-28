@@ -105,6 +105,19 @@ impl Body {
         Self { meshes, skins }
     }
 
+    /// Ein einzelnes Netz mit fertigen Gewichten
+    pub fn single(mesh: Mesh, weights: Vec<Vec<(usize, f32)>>) -> Self {
+        let skin = Skin {
+            points: mesh.points.clone(),
+            normals: mesh.normals.clone(),
+            weights,
+        };
+        Self {
+            meshes: vec![mesh],
+            skins: vec![skin],
+        }
+    }
+
     /// Kleinste und größte Ecke in Ruhe
     pub fn bounds(&self) -> (Vec3, Vec3) {
         let (mut low, mut high) = ([f32::MAX; 3], [f32::MIN; 3]);

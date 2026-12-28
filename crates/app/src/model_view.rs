@@ -2,7 +2,7 @@ use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant, SystemTime},
 };
 
 use eframe::egui::{
@@ -13,11 +13,12 @@ use formats::mcpk;
 use model::{
     Model,
     animation::{self, Animation},
-    gltf,
+    figure, gltf,
     material::{self, Entry, Kind, Names, Sheet, Value},
     math::Matrix,
     preview::{Body, Textures},
     render::{self, Camera, Levels},
+    scene,
 };
 use project::{GamePath, Workspace};
 
@@ -29,6 +30,9 @@ use crate::{
 struct Prepared {
     models: Vec<Arc<Model>>,
     sheets: Vec<Vec<Sheet>>,
+    names: Names,
+    /// Benutzte Texturen und wann der Mod sie zuletzt geändert hat
+    used: Vec<(String, Option<SystemTime>)>,
     meshes: Vec<Body>,
     textures: Vec<Levels>,
     missing: Vec<String>,
@@ -66,6 +70,11 @@ pub struct ModelView {
     job: Option<Job<Result<Done, String>>>,
     message: Option<Result<String, String>>,
     tried: Option<u64>,
+    preparing: bool,
+    renew: bool,
+    /// Zu welchem Stand die Materialliste gehört
+    sheets_of: u64,
+    looked: Instant,
     model: usize,
     hidden: BTreeSet<usize>,
     camera: Option<Camera>,
@@ -101,6 +110,10 @@ fn body(data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(data.to_vec())
 }
 
+fn changed_at(workspace: Option<&Workspace>, name: &str) -> Option<SystemTime> {
+    workspace?.changed_at(&GamePath(format!("TexToGo/{name}.txtg")))
+}
+
 pub fn picture(workspace: &Workspace, name: &str) -> Option<media::image::Image> {
     let data = workspace
         .read(&GamePath(format!("TexToGo/{name}.txtg")))
@@ -129,10 +142,14 @@ fn prepare(data: &[u8], workspace: Option<&Workspace>) -> Result<Prepared, Strin
         textures: Vec::new(),
         missing: Vec::new(),
         sheets,
+        names,
+        used: Vec::new(),
     };
     for (index, model) in models.into_iter().enumerate() {
         let sheets = out.sheets.get(index).map_or(&[][..], Vec::as_slice);
+        let used = &mut out.used;
         let mut load = |name: &str| {
+            used.push((name.to_owned(), changed_at(workspace, name)));
             let image = picture(workspace?, name)?;
             Some(render::Texture {
                 width: image.width,
@@ -148,19 +165,19 @@ fn prepare(data: &[u8], workspace: Option<&Workspace>) -> Result<Prepared, Strin
     Ok(out)
 }
 
-fn replace_motions(workspace: &Workspace, file: &GamePath, path: &Path) -> Result<Done, String> {
-    let scene = gltf::read(path).map_err(|e| e.to_string())?;
+fn replace_motions(
+    workspace: &Workspace,
+    file: &GamePath,
+    path: &Path,
+    selected: Option<&str>,
+    model: Option<&Model>,
+) -> Result<Done, String> {
     let mut data = workspace.read(file)?;
     let known = animation::read(&data).map_err(|e| e.to_string())?;
-    let mut count = 0;
-    for (name, motions) in &scene.animations {
-        if known.iter().any(|a| a.name == *name) {
-            data = animation::replace(&data, name, motions).map_err(|e| e.to_string())?;
-            count += 1;
-        }
-    }
-    if count == 0 {
-        return Err("No animation in the glTF file has a name from this file.".into());
+    let known: Vec<&str> = known.iter().map(|a| a.name.as_str()).collect();
+    let new = scene::motions_for(path, &known, selected, model).map_err(|e| e.to_string())?;
+    for (name, motions) in new {
+        data = animation::replace(&data, &name, &motions).map_err(|e| e.to_string())?;
     }
     let list = animation::read(&data).map_err(|e| e.to_string())?;
     workspace.write(file, data)?;
@@ -208,6 +225,10 @@ impl ModelView {
             job: None,
             message: None,
             tried: None,
+            preparing: false,
+            renew: false,
+            sheets_of: 0,
+            looked: Instant::now(),
             model: 0,
             hidden: BTreeSet::new(),
             camera: None,
@@ -276,7 +297,7 @@ impl ModelView {
 
     pub fn accepts(&self, path: &Path) -> bool {
         let extension = path.extension().unwrap_or_default().to_ascii_lowercase();
-        extension == "glb" || extension == "gltf"
+        figure::ENDINGS.iter().any(|e| extension == **e)
     }
 
     pub fn import(&mut self, ctx: &Context, path: PathBuf) {
@@ -293,10 +314,8 @@ impl ModelView {
             return;
         };
         self.start(ctx, move || {
-            let scene = gltf::read(&path).map_err(|e| e.to_string())?;
-            let (data, report) = model
-                .replace_meshes(&scene.meshes)
-                .map_err(|e| e.to_string())?;
+            let meshes = scene::meshes_for(&path, &model).map_err(|e| e.to_string())?;
+            let (data, report) = model.replace_meshes(&meshes).map_err(|e| e.to_string())?;
             let mut text = format!("Replaced: {}.", report.replaced.join(", "));
             for note in report.notes {
                 text += "\n";
@@ -312,6 +331,7 @@ impl ModelView {
         work: impl FnOnce() -> Result<Done, String> + Send + 'static,
     ) {
         self.message = None;
+        self.preparing = false;
         self.job = Some(Job::start(ctx, move |_| work()));
     }
 
@@ -320,7 +340,11 @@ impl ModelView {
             self.job = None;
             let crashed = Err("Something crashed, the file is probably damaged.".into());
             match result.unwrap_or(crashed) {
+                // inzwischen wurde schon wieder was geändert
+                Ok(Done::Prepared(revision, _)) if revision != self.now.0 => {}
                 Ok(Done::Prepared(revision, prepared)) => {
+                    self.sheets_of = revision;
+                    self.texture = None;
                     let count = prepared.models.len();
                     self.model = self.model.min(count.max(1) - 1);
                     self.prepared = Some((revision, *prepared));
@@ -338,8 +362,20 @@ impl ModelView {
                 Err(e) => self.message = Some(Err(e)),
             }
         }
-        let current = self.prepared.as_ref().is_some_and(|p| p.0 == self.now.0);
-        if !current && self.job.is_none() && self.tried != Some(self.now.0) {
+        // ohne den blick auf die texturen bleibt ein neues bild unsichtbar
+        if self.job.is_none() && self.looked.elapsed() > Duration::from_millis(500) {
+            self.looked = Instant::now();
+            let workspace = self.workspace.as_deref();
+            let old = |(name, time): &(String, _)| changed_at(workspace, name) != *time;
+            if let Some((_, prepared)) = &self.prepared
+                && prepared.used.iter().any(old)
+            {
+                self.renew = true;
+            }
+        }
+        let current = !self.renew && self.prepared.as_ref().is_some_and(|p| p.0 == self.now.0);
+        if !current && self.job.is_none() && (self.renew || self.tried != Some(self.now.0)) {
+            self.renew = false;
             self.tried = Some(self.now.0);
             let ((revision, data), workspace) = (self.now.clone(), self.workspace.clone());
             let message = self.message.take();
@@ -348,6 +384,7 @@ impl ModelView {
                 Ok(Done::Prepared(revision, Box::new(prepared)))
             });
             self.message = message;
+            self.preparing = true;
         }
     }
 
@@ -365,11 +402,11 @@ impl ModelView {
         }
         let count = self.prepared.as_ref().map_or(0, |p| p.1.models.len());
         ui.horizontal_wrapped(|ui| self.toolbar(ui, count));
-        match &self.message {
+        ui.scope(|ui| match &self.message {
             Some(Ok(text)) => _ = ui.colored_label(GOOD, text),
             Some(Err(text)) => _ = ui.colored_label(BAD, text),
             None => {}
-        }
+        });
         if count == 0 {
             ui.weak(match (&self.prepared, &self.job) {
                 (_, Some(_)) => "One moment …",
@@ -433,12 +470,12 @@ impl ModelView {
         }
         let can = idle && !self.read_only && mcpk::is_mcpk(&self.now.1);
         let button = ui
-            .add_enabled(can, egui::Button::new("Replace with glTF …"))
+            .add_enabled(can, egui::Button::new("Replace …"))
             .on_hover_text("Meshes with the same names as in the model are replaced")
             .on_disabled_hover_text("Open a mod to make changes.");
         if button.clicked()
             && let Some(path) = rfd::FileDialog::new()
-                .add_filter("glTF", &["glb", "gltf"])
+                .add_filter("3D model", &figure::ENDINGS)
                 .pick_file()
         {
             self.import(&ctx, path);
@@ -487,7 +524,7 @@ impl ModelView {
             }
             let can = self.job.is_none() && !self.read_only;
             replace = ui
-                .add_enabled(can, egui::Button::new("Replace with glTF …"))
+                .add_enabled(can, egui::Button::new("Replace …"))
                 .on_hover_text(
                     "Animations with the same names are replaced and saved in the mod right away",
                 )
@@ -532,11 +569,18 @@ impl ModelView {
         if replace
             && let (Some(file), Some(workspace)) = (self.file.clone(), self.workspace.clone())
             && let Some(path) = rfd::FileDialog::new()
-                .add_filter("glTF", &["glb", "gltf"])
+                .add_filter("Animation", &scene::MOVES)
                 .pick_file()
         {
+            let selected = self.animation.and_then(|i| self.animations.get(i));
+            let selected = selected.map(|a| a.name.clone());
+            let models = self.prepared.as_ref().map(|(_, p)| &p.models);
+            let model = models.and_then(|m| m.get(self.model)).cloned();
             let file = GamePath(file.to_string_lossy().into_owned());
-            self.start(&ctx, move || replace_motions(&workspace, &file, &path));
+            self.start(&ctx, move || {
+                let model = model.as_deref();
+                replace_motions(&workspace, &file, &path, selected.as_deref(), model)
+            });
         }
         if let (Some(file), Some(workspace), true) =
             (open, self.workspace.clone(), self.job.is_none())
@@ -572,12 +616,15 @@ impl ModelView {
                     }
                 });
         });
-        if !prepared.missing.is_empty() {
-            ui.weak(format!(
-                "Textures not found: {}",
-                prepared.missing.join(", ")
-            ));
-        }
+        // immer ein kasten, auch leer: sonst rutschen darunter alle ids weiter und der fokus ist weg
+        ui.scope(|ui| {
+            if !prepared.missing.is_empty() {
+                ui.weak(format!(
+                    "Textures not found: {}",
+                    prepared.missing.join(", ")
+                ));
+            }
+        });
         let Some(sheets) = prepared.sheets.get(self.model).filter(|s| !s.is_empty()) else {
             return;
         };
@@ -596,13 +643,17 @@ impl ModelView {
         });
         ui.add(
             TextEdit::singleline(&mut self.filter)
+                .id_salt("filter")
                 .hint_text("Filter")
                 .desired_width(f32::INFINITY),
         );
         let filter = self.filter.to_lowercase();
-        let enabled = !self.read_only && self.job.is_none();
+        let enabled = !self.read_only
+            && self.sheets_of == self.now.0
+            && (self.job.is_none() || self.preparing);
         let mut change: Option<(Entry, Value)> = None;
         ScrollArea::vertical()
+            .id_salt("werte")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let mut last = None;
@@ -618,7 +669,8 @@ impl ModelView {
                             Kind::Setting => "Render settings",
                         });
                     }
-                    let id = (self.now.0, self.model, self.sheet, i);
+                    // gleiche id nach jeder änderung, sonst geht der nächste klick verloren
+                    let id = (self.model, self.sheet, i);
                     ui.push_id(id, |ui| {
                         ui.add_enabled_ui(enabled, |ui| {
                             if let Some(value) = edit(ui, entry) {
@@ -629,16 +681,24 @@ impl ModelView {
                 }
             });
         if let Some((entry, value)) = change {
+            let mut fresh = None;
             let result = body(&self.now.1).and_then(|mut body| {
                 material::set(&mut body, &entry, &value).map_err(|e| e.to_string())?;
+                fresh = material::read(&body, &prepared.names).ok();
                 if mcpk::is_mcpk(&self.now.1) {
                     mcpk::with_body(&self.now.1, &body).map_err(|e| e.to_string())
                 } else {
                     Ok(body)
                 }
             });
-            if let Err(e) = result.and_then(|data| self.change(data)) {
-                self.message = Some(Err(e));
+            match result.and_then(|data| self.change(data)) {
+                Ok(()) => {
+                    if let (Some(sheets), Some((_, prepared))) = (fresh, &mut self.prepared) {
+                        prepared.sheets = sheets;
+                        self.sheets_of = self.now.0;
+                    }
+                }
+                Err(e) => self.message = Some(Err(e)),
             }
         }
     }

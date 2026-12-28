@@ -1,8 +1,10 @@
-//! Texturen und Ton: ansehen, exportieren, austauschen.
+//! Texturen und Ton: anschauen, rausholen, austauschen.
 pub mod astc;
 pub mod bars;
 pub mod font;
+pub mod ground;
 pub mod image;
+pub mod sky;
 pub mod sound;
 pub mod texture;
 pub mod video;
@@ -56,7 +58,7 @@ fn set_u32(data: &mut [u8], at: usize, v: u32) {
     data[at..at + 4].copy_from_slice(&v.to_le_bytes());
 }
 
-/// Verteilt Arbeit auf die Kerne, Reihenfolge der Ergebnisse bleibt.
+/// Lässt alle Kerne mitarbeiten, die Reihenfolge bleibt trotzdem.
 fn parallel<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
     let size = count.div_ceil(threads).max(1);

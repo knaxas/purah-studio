@@ -12,6 +12,7 @@ use eframe::egui::{
 use media::{
     bars::Bars,
     font::Font,
+    ground::Ground,
     image::Image,
     sound::{Audio, Sound},
     texture::{Pixels, Textures},
@@ -30,7 +31,53 @@ enum File {
     Bars(Arc<Bars>, Vec<Row>),
     Font(Arc<Font>),
     Picture(Arc<Image>),
+    /// Zahlen, die man als Bild zeigen kann
+    Drawn(Drawn, Arc<Image>),
     Video(Video),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Drawn {
+    Ground(Ground),
+    Sky,
+}
+
+impl Drawn {
+    fn detect(name: &str, data: &[u8]) -> Option<Self> {
+        match Ground::detect(name, data) {
+            Some(kind) => Some(Self::Ground(kind)),
+            None => media::sky::read(data).map(|_| Self::Sky),
+        }
+    }
+
+    fn open(self, data: &[u8]) -> Result<File, String> {
+        let image = match self {
+            Self::Ground(kind) => kind.image(data).map_err(text)?,
+            Self::Sky => media::sky::read(data).ok_or("This is no sky")?,
+        };
+        Ok(File::Drawn(self, image.into()))
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Ground(kind) => kind.name(),
+            Self::Sky => "Sky colors",
+        }
+    }
+
+    fn to_png(self, data: &[u8], image: &Image) -> media::Result<Vec<u8>> {
+        match self {
+            Self::Ground(kind) => kind.to_png(data),
+            Self::Sky => image.to_png(),
+        }
+    }
+
+    fn replace(self, data: &[u8], picture: &[u8]) -> media::Result<Vec<u8>> {
+        match self {
+            Self::Ground(kind) => kind.replace(data, picture),
+            Self::Sky => media::sky::replace(data, &Image::from_any(picture)?),
+        }
+    }
 }
 
 /// Was gerade an einem Klang eingestellt wird
@@ -68,6 +115,7 @@ type Version = (u64, Arc<Vec<u8>>);
 
 pub struct MediaView {
     file: File,
+    drawn: Option<Drawn>,
     now: Version,
     undo: Vec<Version>,
     saved: u64,
@@ -152,6 +200,13 @@ fn open(data: &[u8]) -> Option<Result<File, String>> {
     None
 }
 
+fn reopen(drawn: Option<Drawn>, data: &[u8]) -> Option<Result<File, String>> {
+    match drawn {
+        Some(kind) => Some(kind.open(data)),
+        None => open(data),
+    }
+}
+
 fn bars(bars: Bars) -> File {
     let rows = bars.entries.iter().enumerate().map(|(i, entry)| {
         let sound = bars.sound(i);
@@ -187,13 +242,15 @@ fn bars(bars: Bars) -> File {
 
 impl MediaView {
     /// None, wenn es weder Bild noch Ton ist
-    pub fn new(data: Vec<u8>) -> Option<Result<Self, (String, Vec<u8>)>> {
-        let file = match open(&data)? {
+    pub fn new(name: &str, data: Vec<u8>) -> Option<Result<Self, (String, Vec<u8>)>> {
+        let drawn = Drawn::detect(name, &data);
+        let file = match reopen(drawn, &data)? {
             Ok(file) => file,
             Err(e) => return Some(Err((e, data))),
         };
         Some(Ok(Self {
             file,
+            drawn,
             now: (0, data.into()),
             undo: Vec::new(),
             saved: 0,
@@ -219,6 +276,10 @@ impl MediaView {
             height: 32.0,
             font: None,
         }))
+    }
+
+    pub fn is_drawn(name: &str, data: &[u8]) -> bool {
+        Drawn::detect(name, data).is_some()
     }
 
     pub fn data(&self) -> &Arc<Vec<u8>> {
@@ -247,6 +308,7 @@ impl MediaView {
             File::Sound(s) => format!("BWAV   {}", length(s)),
             File::Bars(b, _) => format!("BARS   {} sounds", b.entries.len()),
             File::Font(f) => format!("Font   {}", f.ending().to_uppercase()),
+            File::Drawn(kind, i) => format!("{}   {} x {}", kind.name(), i.width, i.height),
             File::Picture(i) => format!("Picture   {} x {}", i.width, i.height),
             File::Video(v) => format!("Video   {} x {}", v.width, v.height),
         }
@@ -254,7 +316,8 @@ impl MediaView {
 
     /// Neuen Inhalt übernehmen, der alte bleibt für Strg+Z.
     pub fn change(&mut self, data: Vec<u8>) -> Result<(), String> {
-        self.file = open(&data).unwrap_or_else(|| Err("The result is unusable".into()))?;
+        self.file =
+            reopen(self.drawn, &data).unwrap_or_else(|| Err("The result is unusable".into()))?;
         self.counter += 1;
         let old = std::mem::replace(&mut self.now, (self.counter, data.into()));
         self.undo.push(old);
@@ -267,7 +330,7 @@ impl MediaView {
 
     fn take_back(&mut self) {
         if let Some(old) = self.undo.pop()
-            && let Some(Ok(file)) = open(&old.1)
+            && let Some(Ok(file)) = reopen(self.drawn, &old.1)
         {
             self.file = file;
             self.now = old;
@@ -296,10 +359,12 @@ impl MediaView {
         let extension = path.extension().unwrap_or_default().to_ascii_lowercase();
         let extension = extension.to_string_lossy();
         match &self.file {
-            File::Textures(_) | File::Picture(_) => PICTURES.contains(&&*extension),
+            File::Textures(_) | File::Picture(_) | File::Drawn(..) => {
+                PICTURES.contains(&&*extension)
+            }
             File::Sound(_) => SOUNDS.contains(&&*extension),
             File::Font(font) => extension == font.ending(),
-            File::Video(_) => extension == "webm",
+            File::Video(_) => media::video::ENDINGS.contains(&&*extension),
             File::Bars(..) => false,
         }
     }
@@ -313,6 +378,7 @@ impl MediaView {
             self.message = Some(Err("Open a mod to make changes.".into()));
             return;
         }
+        let video = path.clone();
         let read =
             move || fs::read(&path).map_err(|e| format!("{} cannot be read: {e}", path.display()));
         match &self.file {
@@ -350,13 +416,16 @@ impl MediaView {
                     Ok(Done::File(image.to_png().map_err(text)?))
                 });
             }
-            File::Video(_) => {
+            File::Drawn(kind, _) => {
+                let (kind, old) = (*kind, self.now.1.clone());
                 self.start(ctx, move || {
-                    let new = read()?;
-                    if !Video::detect(&new) {
-                        return Err("Only WebM videos work".into());
-                    }
-                    Ok(Done::File(new))
+                    Ok(Done::File(kind.replace(&old, &read()?).map_err(text)?))
+                });
+            }
+            File::Video(old) => {
+                let old = old.clone();
+                self.start(ctx, move || {
+                    Ok(Done::File(old.convert(&video).map_err(text)?))
                 });
             }
             File::Sound(sound) => {
@@ -460,6 +529,30 @@ impl MediaView {
             File::Font(font) => {
                 let font = font.clone();
                 self.font(ui, &font);
+            }
+            File::Drawn(kind, image) => {
+                let (kind, image) = (*kind, image.clone());
+                let shown = (self.now.0, 0, 0, 0);
+                if self.picture.as_ref().is_none_or(|p| p.0 != shown) {
+                    self.picture = Some((shown, Image::clone(&image)));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Save as PNG …").clicked()
+                        && let Some(path) = rfd::FileDialog::new()
+                            .add_filter("PNG", &["png"])
+                            .save_file()
+                    {
+                        let data = self.now.1.clone();
+                        self.start(&ui.ctx().clone(), move || {
+                            save(path, kind.to_png(&data, &image).map_err(text)?)
+                        });
+                    }
+                    self.replace_button(ui, "Picture", &PICTURES);
+                    self.zoom(ui);
+                    self.messages(ui);
+                });
+                ui.weak(kind.name());
+                self.picture(ui);
             }
             File::Picture(image) => {
                 let shown = (self.now.0, 0, 0, 0);
@@ -565,10 +658,14 @@ impl MediaView {
                     result.and_then(|()| std::process::Command::new("explorer").arg(&path).spawn());
                 self.message = result.err().map(|e| Err(e.to_string()));
             }
-            self.replace_button(ui, "WebM", &["webm"]);
+            self.replace_button(ui, "Video", &media::video::ENDINGS);
+            if self.job.is_some() {
+                ui.spinner();
+                ui.label("Converting, long videos take a few minutes …");
+            }
             self.messages(ui);
         });
-        ui.weak("The game wants VP9 in a WebM file with the same size and frame rate as before.");
+        ui.weak("Other videos are converted with ffmpeg to the size of this one. The sound of cutscenes is in another file.");
     }
 
     fn zoom(&mut self, ui: &mut Ui) {
@@ -578,7 +675,7 @@ impl MediaView {
         }
     }
 
-    /// Eingabezeile für Schleife oder neuen Eintrag
+    /// Zeile zum Eintippen, für Schleife oder neuen Eintrag
     fn changes(&mut self, ui: &mut Ui) {
         let Some(mut change) = self.change.take() else {
             return;
@@ -875,7 +972,7 @@ impl MediaView {
         self.picture(ui);
     }
 
-    /// In einem Bildarchiv können Bilder dazukommen oder verschwinden.
+    /// In einem Bildarchiv kann man Bilder dazutun oder rauswerfen.
     fn archive_buttons(&mut self, ui: &mut Ui, textures: &Arc<Textures>) {
         ui.separator();
         let (ctx, index) = (ui.ctx().clone(), self.texture);

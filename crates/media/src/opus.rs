@@ -83,7 +83,7 @@ pub fn decode_all(data: &[u8], samples: usize) -> Result<Vec<i16>> {
     Ok(out)
 }
 
-/// Einstellungen des Originals, damit der Ersatz genauso aufgebaut ist
+/// So war das Original eingestellt, der Ersatz soll ja genauso sein
 pub struct Style {
     rate: i32,
     frame: usize,

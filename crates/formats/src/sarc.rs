@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::{
     Error, Result,
     bytes::{Reader, Writer},
@@ -26,6 +28,18 @@ fn hash(name: &str, multiplier: u32) -> u32 {
         h.wrapping_mul(multiplier)
             .wrapping_add(b as i8 as i32 as u32)
     })
+}
+
+fn extension(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or_default()
+}
+
+fn files_floor(starts: &[usize]) -> usize {
+    if starts.iter().all(|s| s % 8 == 0) {
+        8
+    } else {
+        4
+    }
 }
 
 fn natural_align(at: usize) -> usize {
@@ -58,6 +72,7 @@ impl Sarc {
         let names = sfnt + r.u16(sfnt + 4)? as usize;
         let mut files = Vec::with_capacity(count);
         let mut previous_end = 0;
+        let mut starts = Vec::with_capacity(count);
         for i in 0..count {
             let node = nodes + i * 0x10;
             let attributes = r.u32(node + 4)?;
@@ -77,11 +92,26 @@ impl Sarc {
                 align *= 2;
             }
             previous_end = end;
+            starts.push(start);
             files.push(File {
                 name: name.to_owned(),
                 data: r.slice(base + start, end - start)?.to_vec(),
                 align,
             });
+        }
+        // zufällig passende lücken verraten nichts, also zählt die beste datei der gleichen art.
+        // im spiel liegt alles mindestens auf 8
+        let floor = files_floor(&starts);
+        let mut best: HashMap<String, usize> = HashMap::new();
+        for file in &files {
+            let slot = best.entry(extension(&file.name).to_owned()).or_default();
+            *slot = file.align.max(*slot);
+        }
+        for (file, start) in files.iter_mut().zip(&starts) {
+            let wanted = best[extension(&file.name)].max(floor);
+            if start % wanted == 0 {
+                file.align = wanted.max(file.align);
+            }
         }
         let header_end = files
             .last()

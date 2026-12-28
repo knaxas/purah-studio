@@ -3,8 +3,9 @@ use std::collections::{BTreeSet, HashMap};
 use crate::{
     Error, Result,
     bytes::{Reader, Writer},
-    invalid,
+    effect, invalid,
     text::{Doc, Kind, parse_f32, parse_hex, parse_int, write_f32, write_hex},
+    tree::{self, TreeFile},
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -13,7 +14,7 @@ pub enum Node {
     Bool(bool),
     S32(i32),
     U32(u32),
-    /// Als Bits, damit auch NaN-Werte exakt erhalten bleiben
+    /// Als Bits, sonst gehen NaN-Werte kaputt
     F32(u32),
     S64(i64),
     U64(u64),
@@ -93,13 +94,17 @@ impl Byml {
     }
 
     pub fn to_text(&self) -> String {
-        to_doc(&self.root).to_text()
+        let mut doc = to_doc(&self.root);
+        open_effects(&self.root, &mut doc);
+        doc.to_text()
     }
 
-    /// Endianness und Version kommen aus der ursprünglichen Datei.
+    /// Endianness und Version nehm ich einfach aus der alten Datei.
     pub fn with_text(&self, text: &str) -> Result<Self> {
+        let mut doc = Doc::parse(text)?;
+        close_effects(Some(&self.root), &mut doc)?;
         Ok(Self {
-            root: from_doc(&Doc::parse(text)?)?,
+            root: from_doc(&doc)?,
             ..*self
         })
     }
@@ -202,7 +207,7 @@ impl Parser<'_> {
     }
 }
 
-/// Eindeutige Kennung eines Teilbaums, gleiche Teilbäume landen nur einmal in der Datei
+/// Daran erkenn ich gleiche Teilbäume, die landen dann nur einmal in der Datei
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Shape {
     Wide(u8, u64),
@@ -429,6 +434,50 @@ fn collect<'a>(node: &'a Node, keys: &mut BTreeSet<&'a str>, strings: &mut BTree
         Node::Hash64(items) => items.iter().for_each(|(_, v)| collect(v, keys, strings)),
         _ => {}
     }
+}
+
+const PARTICLES: &str = "particles";
+
+fn effect(node: &Node) -> Option<TreeFile> {
+    let (Node::Binary(data) | Node::AlignedBinary(data, _)) = node else {
+        return None;
+    };
+    effect::is_effect(data).then(|| TreeFile::detect(data))?
+}
+
+/// Partikel stecken als Bytes drin, lesen kann man die aber auch.
+fn open_effects(node: &Node, doc: &mut Doc) {
+    let (Node::Map(items), Kind::Map(docs)) = (node, &mut doc.kind) else {
+        return;
+    };
+    for ((_, node), (_, doc)) in items.iter().zip(docs) {
+        if let Some(own) = effect(node).and_then(|f| tree::document(f.kind, f.data()).ok()) {
+            *doc = own.tagged(PARTICLES);
+        } else {
+            open_effects(node, doc);
+        }
+    }
+}
+
+fn close_effects(node: Option<&Node>, doc: &mut Doc) -> Result<()> {
+    if doc.tag.as_deref() == Some(PARTICLES) {
+        let Some((node, file)) = node.and_then(|n| Some((n, effect(n)?))) else {
+            return doc.error("Particles cannot move to another place");
+        };
+        doc.tag = None;
+        let data = file.with(doc, false)?;
+        *doc = to_doc(&match node {
+            Node::AlignedBinary(_, align) => Node::AlignedBinary(data, *align),
+            _ => Node::Binary(data),
+        });
+        return Ok(());
+    }
+    if let Kind::Map(docs) = &mut doc.kind {
+        for (key, doc) in docs {
+            close_effects(node.and_then(|n| n.get(key)), doc)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn to_doc(node: &Node) -> Doc {

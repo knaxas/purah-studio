@@ -90,7 +90,7 @@ impl Camera {
         }
     }
 
-    /// Richtung vom Auge durch einen Bildpunkt
+    /// In welche Richtung man schaut, wenn man durch diesen Pixel guckt
     pub fn ray(&self, size: [usize; 2], x: f32, y: f32) -> Vec3 {
         let view = self.view();
         let scale = Self::scale(size[1] as f32);

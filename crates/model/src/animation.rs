@@ -1,7 +1,10 @@
 //! Bewegungen aus `.anim.bfres`: lesen, ausrechnen und durch neue ersetzen
+use std::collections::{BTreeMap, HashMap, HashSet};
+
 use crate::{
     Error, Result, fail,
     math::{self, Vec3},
+    more_bones,
     shapes::{Bone, Source},
 };
 
@@ -279,26 +282,26 @@ impl Animation {
 
 /// Hängt neue Daten hinten an eine BFRES. Neue Zeiger müssen in die Tabelle am Ende, sonst
 /// biegt das Spiel sie beim Laden nicht um.
-struct Extend {
-    data: Vec<u8>,
-    pointers: Vec<usize>,
+pub(crate) struct Extend {
+    pub data: Vec<u8>,
+    pub pointers: Vec<usize>,
 }
 
 impl Extend {
-    fn align(&mut self) -> usize {
+    pub fn align(&mut self) -> usize {
         self.data.resize(self.data.len().next_multiple_of(8), 0);
         self.data.len()
     }
 
-    fn set_u32(&mut self, at: usize, value: u32) {
+    pub fn set_u32(&mut self, at: usize, value: u32) {
         self.data[at..at + 4].copy_from_slice(&value.to_le_bytes());
     }
 
-    fn set_u16(&mut self, at: usize, value: usize) {
+    pub fn set_u16(&mut self, at: usize, value: usize) {
         self.data[at..at + 2].copy_from_slice(&(value as u16).to_le_bytes());
     }
 
-    fn point(&mut self, at: usize, to: usize) {
+    pub fn point(&mut self, at: usize, to: usize) {
         self.data[at..at + 8].copy_from_slice(&(to as u64).to_le_bytes());
         self.pointers.push(at);
     }
@@ -311,7 +314,7 @@ impl Extend {
         at
     }
 
-    fn finish(mut self) -> Result<Vec<u8>> {
+    pub fn finish(mut self) -> Result<Vec<u8>> {
         let source = Source::new(&self.data);
         let table = source.0.offset(0x18)?;
         if source.0.slice(table, 4)? != b"_RLT" {
@@ -378,6 +381,50 @@ fn covers(entry: &[u8; 8], at: usize) -> bool {
     row < repeats && column < run
 }
 
+/// Alle Texte in der Datei, die auch jemand benutzt, und wo sie stehen. Davor steht immer die Länge.
+pub fn names(data: &[u8]) -> Vec<(usize, String)> {
+    let Some(pool) = memchr::memmem::find_iter(data, b"_STR").find(|at| at % 8 == 0) else {
+        return Vec::new();
+    };
+    let words = data.as_chunks::<8>().0.iter();
+    let used: HashSet<u64> = words.map(|w| u64::from_le_bytes(*w)).collect();
+    let source = Source::new(data).0;
+    let mut out = Vec::new();
+    let mut at = pool + 20;
+    while let Ok(len) = source.u16(at) {
+        let len = usize::from(len);
+        let Some(text) = source.slice(at + 2, len + 1).ok().filter(|t| t[len] == 0) else {
+            break;
+        };
+        if used.contains(&(at as u64)) {
+            out.push((at, String::from_utf8_lossy(&text[..len]).into_owned()));
+        }
+        at = (at + 3 + len).next_multiple_of(2);
+    }
+    out
+}
+
+/// Gibt Texturen, zwischen denen eine Animation wechselt, andere Namen.
+pub fn rename(data: &[u8], new: &BTreeMap<String, String>) -> Result<Vec<u8>> {
+    let mut out = Extend {
+        data: data.to_vec(),
+        pointers: Vec::new(),
+    };
+    let mut places = HashMap::new();
+    for (at, name) in names(data) {
+        if let Some(name) = new.get(&name) {
+            let to = out.text(name);
+            places.insert(at as u64, to);
+        }
+    }
+    for (i, word) in data.as_chunks::<8>().0.iter().enumerate() {
+        if let Some(to) = places.get(&u64::from_le_bytes(*word)) {
+            out.point(i * 8, *to);
+        }
+    }
+    out.finish()
+}
+
 /// Lässt Stützpunkte weg, die auf einer Geraden zwischen ihren Nachbarn liegen.
 fn thin(values: &[f32], tolerance: f32) -> Vec<usize> {
     let mut keep = vec![0];
@@ -404,7 +451,41 @@ fn thin(values: &[f32], tolerance: f32) -> Vec<usize> {
     keep
 }
 
-/// Schreibt eine Bewegung neu. Name, Schleife und die Liste der Knochen bleiben.
+/// Für eigene Knochen hat die Bewegung noch keinen Platz, der kommt hier dazu.
+fn with_tracks(data: &[u8], animation: &Animation, bones: &[&str]) -> Result<Vec<u8>> {
+    let source = Source::new(data);
+    let (links, tracks) = (animation.at + 0x20, animation.at + 0x28);
+    let count = animation.tracks.len();
+    let old = source.0.slice(source.pointer(tracks)?, count * 0x38)?;
+    let mut out = Extend {
+        data: data.to_vec(),
+        pointers: Vec::new(),
+    };
+    let texts: Vec<usize> = bones.iter().map(|bone| out.text(bone)).collect();
+    let start = out.align();
+    out.data.extend(old);
+    out.data.resize(start + (count + bones.len()) * 0x38, 0);
+    for i in 0..count {
+        for k in [0, 8, 0x10, 0x18, 0x20] {
+            let to = Source::new(old).pointer(i * 0x38 + k)?;
+            if to != 0 {
+                out.point(start + i * 0x38 + k, to);
+            }
+        }
+    }
+    for (i, text) in texts.into_iter().enumerate() {
+        out.point(start + (count + i) * 0x38, text);
+    }
+    out.point(tracks, start);
+    // welcher knochen das ist, trägt das spiel beim laden selbst ein
+    let to = out.align();
+    out.data.resize(to + (count + bones.len()) * 2, 0xff);
+    out.point(links, to);
+    out.set_u16(animation.at + 0x4c, count + bones.len());
+    out.finish()
+}
+
+/// Schreibt eine Bewegung neu. Name und Schleife bleiben, Knochen kommen nur eigene dazu.
 pub fn replace(data: &[u8], name: &str, motions: &[Motion]) -> Result<Vec<u8>> {
     let all = read(data)?;
     let animation = all
@@ -424,6 +505,15 @@ pub fn replace(data: &[u8], name: &str, motions: &[Motion]) -> Result<Vec<u8>> {
         .any(|t| motions.iter().any(|m| m.bone == t.bone))
     {
         return fail(format!("“{name}”: none of the bones fit"));
+    }
+    let known: HashSet<&str> = animation.tracks.iter().map(|t| t.bone.as_str()).collect();
+    let missing = motions.iter().filter(|m| !m.poses.is_empty());
+    let missing: Vec<&str> = missing
+        .map(|m| m.bone.as_str())
+        .filter(|b| more_bones::is_own(b) && !known.contains(b))
+        .collect();
+    if !missing.is_empty() {
+        return replace(&with_tracks(data, animation, &missing)?, name, motions);
     }
     let tracks = Source::new(data).pointer(animation.at + 0x28)?;
     let mut out = Extend {

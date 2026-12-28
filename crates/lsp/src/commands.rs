@@ -45,8 +45,8 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
     Ok(())
 }
 
-/// Legt die `compile_commands.json` im Cache ab, der Mod-Ordner bleibt sauber.
-/// Die Schalter entsprechen `common.mk`, nur ohne das, was clang nicht kennt.
+/// Die `compile_commands.json` kommt in den Cache, dann bleibt der Mod-Ordner sauber.
+/// Gleiche Schalter wie in der `common.mk`, nur ohne das, was clang nicht kennt.
 pub fn write_compile_commands(root: &Path, devkitpro: &Path, cache: &Path) -> io::Result<usize> {
     let code = root.join("code");
     let source = code.join("source");

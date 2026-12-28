@@ -298,6 +298,7 @@ impl App {
                     ("Easy mode", Tab::Easy),
                     ("Workshop", Tab::Workshop),
                     ("Map", Tab::Map),
+                    ("3D map", Tab::World),
                     ("Game files", Tab::Game),
                     ("Search   Ctrl+Shift+F", Tab::Search),
                     ("Output", Tab::Output),

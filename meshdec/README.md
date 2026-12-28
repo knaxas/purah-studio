@@ -6,6 +6,8 @@ It reads one packed section from standard input and writes the plain buffers to 
 
     meshdec < section.bin > buffers.bin
 
+Starting a program for every mesh is slow, so `--stream` keeps it running. It then reads a length (32 bits, little endian) and the section, and answers with a byte that is 1 if it worked, a length and the buffers, again and again until the input ends. `--version` tells whether a build can do that.
+
 Build it with `cargo build --release` in this folder.
 
 ## Where it comes from

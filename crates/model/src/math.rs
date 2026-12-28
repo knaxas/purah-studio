@@ -50,6 +50,11 @@ pub fn sub(a: Vec3, b: Vec3) -> Vec3 {
     std::array::from_fn(|i| a[i] - b[i])
 }
 
+pub fn distance(a: Vec3, b: Vec3) -> f32 {
+    let way = sub(a, b);
+    dot(way, way).sqrt()
+}
+
 pub fn invert(m: &Matrix) -> Matrix {
     let [a, b, c] = m.map(|row| [row[0], row[1], row[2]]);
     let determinant = dot(a, cross(b, c));
@@ -84,6 +89,33 @@ pub fn to_euler(q: [f32; 4]) -> Vec3 {
     } else {
         [(-m[1][2]).atan2(m[1][1]), y, 0.0]
     }
+}
+
+/// Aus einer Drehung ohne Größe
+pub fn to_quaternion(m: &Matrix) -> [f32; 4] {
+    let trace = m[0][0] + m[1][1] + m[2][2];
+    let q = if trace > 0.0 {
+        let s = (trace + 1.0).sqrt() * 2.0;
+        [
+            (m[2][1] - m[1][2]) / s,
+            (m[0][2] - m[2][0]) / s,
+            (m[1][0] - m[0][1]) / s,
+            s / 4.0,
+        ]
+    } else {
+        let i = (0..3).max_by(|&a, &b| m[a][a].total_cmp(&m[b][b]));
+        let i = i.unwrap_or(0);
+        let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+        let s = (1.0 + m[i][i] - m[j][j] - m[k][k]).max(1e-12).sqrt() * 2.0;
+        let mut q = [0.0; 4];
+        q[i] = s / 4.0;
+        q[j] = (m[j][i] + m[i][j]) / s;
+        q[k] = (m[k][i] + m[i][k]) / s;
+        q[3] = (m[k][j] - m[j][k]) / s;
+        q
+    };
+    let length = q.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-12);
+    q.map(|v| v / length)
 }
 
 pub fn compose(scale: Vec3, q: [f32; 4], moved: Vec3) -> Matrix {

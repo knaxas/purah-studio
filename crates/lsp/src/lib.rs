@@ -13,7 +13,7 @@ use toolchain::{hide_window, kill_tree};
 
 pub use commands::write_compile_commands;
 
-/// Zeile und Spalte ab 0, Spalten in Zeichen
+/// Zeile und Spalte zählen ab 0, Spalten in Zeichen
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Position {
     pub line: usize,
@@ -47,7 +47,7 @@ pub struct Completion {
     pub sort: String,
 }
 
-/// Ersetzt einen Bereich durch neuen Text.
+/// Tauscht ein Stück Text gegen neuen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextEdit {
     pub range: Range,

@@ -17,7 +17,7 @@ constexpr bool HasTextFiles = true;
 constexpr bool HasTextFiles = false;
 #endif
 
-// The trick is from aquacluck/totk-lotuskit (GPL-2.0), offsets checked again on 1.0.0 and 1.2.1.
+// The trick is from aquacluck/totk-lotuskit (GPL-2.0), offsets checked again on every version in totk.hpp.
 // Grab a heap while the game boots and use it to set up the debug font and renderer a second time.
 // Then push every layer into the debug path, so drawDebugInfo_ gets called for it.
 // We replace that one and draw our own stuff on the "Tool 2D" layer.
@@ -79,7 +79,7 @@ namespace draw {
 
         HOOK_DEFINE_INLINE(StealHeap) {
             static void Callback(exl::hook::InlineCtx* ctx) {
-                const int heap = totk::Version() == totk::GameVersion::V121 ? 22 : 19;
+                const int heap = totk::Version() == totk::GameVersion::V100 ? 19 : 22;
                 if (s_StolenHeap == nullptr) {
                     s_StolenHeap = reinterpret_cast<void*>(ctx->X[heap]);
                     Logging.Log("[" EXL_MODULE_NAME "] draw: heap %p", s_StolenHeap);

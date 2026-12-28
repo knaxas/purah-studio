@@ -183,7 +183,7 @@ impl Default for Cheats {
 }
 
 /// Alles zum Ausprobieren: Emulator, Log, Absturzsuche, Debugger, Switch
-/// Eingaben für Speicher schreiben und beobachten
+/// Was man bei Speicher schreiben und beobachten eingetippt hat
 struct Write {
     to: String,
     kind: &'static str,
@@ -943,7 +943,7 @@ impl Testing {
         }
     }
 
-    /// Schlägt alle Symbole nach, die in einem Ausdruck stehen.
+    /// Schaut alle Symbole nach, die in einem Ausdruck stehen.
     fn names(&self, shared: &Shared, knowledge: &Knowledge, text: &str) -> Names {
         let words = expression::words(text).into_iter();
         words

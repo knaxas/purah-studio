@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet};
 use crate::{
     Error, Result,
     bytes::Reader,
-    invalid,
+    invalid, links,
+    text::{Doc, Kind},
     tree::{Fields, Node},
 };
 
@@ -14,7 +15,7 @@ pub fn is_phive(data: &[u8]) -> bool {
 }
 
 #[derive(Clone, Debug, Default)]
-struct Field {
+pub(crate) struct Field {
     name: String,
     flags: u64,
     offset: usize,
@@ -22,30 +23,30 @@ struct Field {
 }
 
 #[derive(Clone, Debug, Default)]
-struct Type {
-    name: String,
+pub(crate) struct Type {
+    pub name: String,
     parent: usize,
     format: u64,
     sub: usize,
-    size: usize,
+    pub size: usize,
     fields: Vec<Field>,
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Item {
-    kind: usize,
-    offset: usize,
-    count: usize,
+pub(crate) struct Item {
+    pub kind: usize,
+    pub offset: usize,
+    pub count: usize,
 }
 
 /// Ein Havok-Block
-struct Tag<'a> {
-    r: Reader<'a>,
-    data: usize,
-    types: Vec<Type>,
-    items: Vec<Item>,
+pub(crate) struct Tag<'a> {
+    pub r: Reader<'a>,
+    pub data: usize,
+    pub types: Vec<Type>,
+    pub items: Vec<Item>,
     /// Zeiger stehen als Nummer drin statt als Abstand
-    numbered: bool,
+    pub numbered: bool,
 }
 
 struct Packed<'a> {
@@ -80,9 +81,9 @@ impl Packed<'_> {
 }
 
 /// Name, Anfang und Ende vom Inhalt
-type Part = ([u8; 4], usize, usize);
+pub(crate) type Part = ([u8; 4], usize, usize);
 
-fn parts(data: &[u8], start: usize, end: usize) -> Result<Vec<Part>> {
+pub(crate) fn parts(data: &[u8], start: usize, end: usize) -> Result<Vec<Part>> {
     let r = Reader { data, big: true };
     let (mut at, mut out) = (start, Vec::new());
     while at + 8 <= end {
@@ -96,7 +97,7 @@ fn parts(data: &[u8], start: usize, end: usize) -> Result<Vec<Part>> {
     Ok(out)
 }
 
-fn part(list: &[Part], name: &[u8; 4]) -> Result<(usize, usize)> {
+pub(crate) fn part(list: &[Part], name: &[u8; 4]) -> Result<(usize, usize)> {
     match list.iter().find(|p| p.0 == *name) {
         Some(p) => Ok((p.1, p.2)),
         None => invalid(format!(
@@ -203,7 +204,7 @@ fn types(data: &[u8], list: &[Part]) -> Result<Vec<Type>> {
 
 impl<'a> Tag<'a> {
     /// Gibt auch das Ende vom Block zurück.
-    fn read(data: &'a [u8], at: usize) -> Result<(Self, usize)> {
+    pub fn read(data: &'a [u8], at: usize) -> Result<(Self, usize)> {
         let size = Reader { data, big: true }.offset(at)? & 0x3fff_ffff;
         let end = at + size;
         if size < 8 || end > data.len() || data[at + 4..at + 8] != *b"TAG0" {
@@ -239,26 +240,88 @@ impl<'a> Tag<'a> {
     }
 
     /// Viele Typen sind nur andere Namen für einen echten.
-    fn real(&self, mut kind: usize) -> &Type {
-        for _ in 0..32 {
-            let t = &self.types[kind];
-            if t.format != 0 || t.parent == 0 {
-                break;
-            }
-            kind = t.parent;
-        }
-        &self.types[kind]
+    pub fn real(&self, kind: usize) -> &Type {
+        real(&self.types, kind)
     }
 }
 
+pub(crate) fn real(types: &[Type], mut kind: usize) -> &Type {
+    for _ in 0..32 {
+        let t = &types[kind];
+        if t.format != 0 || t.parent == 0 {
+            break;
+        }
+        kind = t.parent;
+    }
+    &types[kind]
+}
+
+/// Typ der Einträge einer Liste
+pub(crate) fn element(types: &[Type], kind: usize) -> usize {
+    real(types, kind).sub
+}
+
+/// Zeiger, die der Text sonst nicht verrät: wo er steht, sein Typ und was dahinter kommt
+#[derive(Clone, Copy)]
+pub(crate) struct Marker {
+    pub at: usize,
+    pub kind: usize,
+    pub what: usize,
+}
+
+pub(crate) const TEXT: usize = 0;
+const ONE: usize = 1;
+pub(crate) const LIST: usize = 2;
+
+/// Steckt beim Umbauen um alles rum, worauf ein Zeiger zeigt.
+fn mark(at: usize, kind: usize, what: usize, node: Node) -> Node {
+    Node::Map(vec![(format!("\0{at} {kind} {what}"), node)])
+}
+
+pub(crate) fn marker(node: &Node) -> Option<(Marker, &Node)> {
+    let Node::Map(items) = node else {
+        return None;
+    };
+    let (key, inner) = items.first()?;
+    let mut words = key.strip_prefix('\0')?.split(' ').map(str::parse);
+    let mut next = || words.next()?.ok();
+    let marker = Marker {
+        at: next()?,
+        kind: next()?,
+        what: next()?,
+    };
+    Some((marker, inner))
+}
+
+pub(crate) fn markers(node: &Node, out: &mut impl FnMut(Marker)) {
+    if let Some((marker, inner)) = marker(node) {
+        out(marker);
+        return markers(inner, out);
+    }
+    match node {
+        Node::Leaf(..) => {}
+        Node::Map(items) => items.iter().for_each(|i| markers(&i.1, out)),
+        Node::List(items) => items.iter().for_each(|i| markers(i, out)),
+    }
+}
+
+/// Größe und Name stehen vor dem Inhalt, in der Größe stecken oben noch zwei Bits.
+pub(crate) fn section(mut head: Vec<u8>, content: &[u8]) -> Vec<u8> {
+    let size = (content.len() + 8) as u32 | u32::from(head[0] & 0xc0) << 24;
+    head[..4].copy_from_slice(&size.to_be_bytes());
+    head.extend(content);
+    head
+}
+
 /// So viel passt noch vernünftig in einen Text.
-const LIMIT: usize = 150_000;
+pub(crate) const LIMIT: usize = 150_000;
 
 struct Walk<'a, 'b> {
     tag: &'b Tag<'a>,
     seen: HashSet<usize>,
     left: usize,
     depth: usize,
+    marks: bool,
 }
 
 impl Walk<'_, '_> {
@@ -279,6 +342,28 @@ impl Walk<'_, '_> {
         }
     }
 
+    /// Ungefähr so viele Zeilen braucht ein Eintrag.
+    fn lines(&self, kind: usize) -> usize {
+        let t = self.tag.real(kind);
+        if t.format & 0x1f != 7 {
+            return 1;
+        }
+        let above = if t.parent == 0 {
+            0
+        } else {
+            self.lines(t.parent)
+        };
+        above + t.fields.iter().map(|f| self.lines(f.kind)).sum::<usize>()
+    }
+
+    fn marked(&self, at: usize, kind: usize, what: usize, node: Node) -> Node {
+        if self.marks {
+            mark(at, kind, what, node)
+        } else {
+            node
+        }
+    }
+
     fn list(&mut self, kind: usize, at: usize, count: usize) -> Result<Node> {
         let size = self.tag.real(kind).size;
         let len = count.saturating_mul(size);
@@ -287,7 +372,12 @@ impl Walk<'_, '_> {
         }
         let bytes = self.tag.r.slice(at, len)?;
         let small = self.tag.real(kind).format & 0x1f != 7;
-        if self.is_plain(kind, 0) && (count > 256 || small && count > 32) {
+        let long = if self.tag.numbered && size > 1 {
+            count.saturating_mul(self.lines(kind)) > (self.left / 4).min(20_000)
+        } else {
+            count > 256 || small && count > 32
+        };
+        if long && self.is_plain(kind, 0) {
             let line = (64 / size).max(1) * size;
             let lines = len.div_ceil(line);
             if lines > self.left {
@@ -361,18 +451,22 @@ impl Walk<'_, '_> {
             2 => Node::byte_bool(at, r.u8(at)?),
             3 => {
                 let index = r.u64(at)? as usize;
-                match self.tag.items.get(index).filter(|_| index != 0) {
+                let node = match self.tag.items.get(index).filter(|_| index != 0) {
                     Some(item) => Node::fit(self.tag.data + item.offset, item.count, r)?,
                     None => Node::fixed("none"),
-                }
+                };
+                self.marked(at, kind, TEXT, node)
             }
             4 => Node::int(at, t.size, t.format & 0x200 != 0, r)?,
             5 if t.size == 2 => Node::half(at, r.u16(at)?),
             5 => Node::f32(at, r.u32(at)?),
-            6 => match self.target(t.sub, at, false)? {
-                Node::List(mut one) if one.len() == 1 => one.remove(0),
-                other => other,
-            },
+            6 => {
+                let node = match self.target(t.sub, at, false)? {
+                    Node::List(mut one) if one.len() == 1 => one.remove(0),
+                    other => other,
+                };
+                self.marked(at, kind, ONE, node)
+            }
             7 => {
                 let mut out = Fields::default();
                 self.fields(&t, at, &mut out)?;
@@ -383,7 +477,10 @@ impl Walk<'_, '_> {
                 }
             }
             8 if t.format & 0x20 != 0 => self.list(t.sub, at, (t.format >> 8) as usize)?,
-            8 if self.tag.numbered => self.target(t.sub, at, false)?,
+            8 if self.tag.numbered => {
+                let node = self.target(t.sub, at, false)?;
+                self.marked(at, kind, LIST, node)
+            }
             8 if t.size == 8 => self.target(t.sub, at, true)?,
             8 => {
                 let sub = if t.sub == 0 {
@@ -423,7 +520,51 @@ impl Walk<'_, '_> {
     }
 }
 
-fn blocks(data: &[u8]) -> Vec<usize> {
+/// Verweise im Text sind Stellen in der Datei. Verschiebt sich alles, müssen sie mit.
+pub(crate) fn move_places(node: &Node, doc: &mut Doc) {
+    let place =
+        |d: &Doc| matches!(&d.kind, Kind::Scalar { text, .. } if text.starts_with("(see 0x"));
+    if let Node::Leaf(new, _) = node {
+        if place(new) && place(doc) {
+            *doc = new.clone();
+        }
+        return;
+    }
+    match (node, &mut doc.kind) {
+        (Node::Map(a), Kind::Map(b)) => {
+            let pairs = a.iter().zip(b).filter(|(a, b)| a.0 == b.0);
+            pairs.for_each(|(a, b)| move_places(&a.1, &mut b.1));
+        }
+        (Node::List(a), Kind::List(b)) => a.iter().zip(b).for_each(|(a, b)| move_places(a, b)),
+        _ => {}
+    }
+}
+
+/// Mit Markierungen an jedem Zeiger. Vorne steht, wie viele Zeilen noch übrig sind.
+pub(crate) fn walk(tag: &Tag<'_>, left: usize) -> Result<(usize, Node)> {
+    walk_block(tag, left, true)
+}
+
+fn walk_block(tag: &Tag<'_>, left: usize, marks: bool) -> Result<(usize, Node)> {
+    let Some(first) = tag.items.get(1).copied() else {
+        return Ok((left, Node::fixed("none")));
+    };
+    let mut walk = Walk {
+        tag,
+        seen: HashSet::new(),
+        left,
+        depth: 0,
+        marks,
+    };
+    let node = walk.follow(tag.data + first.offset, first.count, first.kind)?;
+    let node = match node {
+        Node::List(mut one) if one.len() == 1 => one.remove(0),
+        other => other,
+    };
+    Ok((walk.left, node))
+}
+
+pub(crate) fn blocks(data: &[u8]) -> Vec<usize> {
     let mut out = Vec::new();
     for at in memchr::memmem::find_iter(data, b"TAG0") {
         let Some(at) = at.checked_sub(4) else {
@@ -446,18 +587,8 @@ pub fn read(data: &[u8]) -> Result<Node> {
         let Some(first) = tag.items.get(1).copied() else {
             continue;
         };
-        let mut walk = Walk {
-            tag: &tag,
-            seen: HashSet::new(),
-            left,
-            depth: 0,
-        };
-        let node = walk.follow(tag.data + first.offset, first.count, first.kind)?;
-        left = walk.left;
-        let node = match node {
-            Node::List(mut one) if one.len() == 1 => one.remove(0),
-            other => other,
-        };
+        let (rest, node) = walk_block(&tag, left, false)?;
+        left = rest;
         let mut one = Fields::default();
         one.add("Type", Node::name(&tag.types[first.kind].name));
         one.add("Content", node);
@@ -477,6 +608,9 @@ pub fn read(data: &[u8]) -> Result<Node> {
             materials.push(one.done());
         }
         all.add("Materials", Node::List(materials));
+    }
+    if links::is_scene(data) {
+        all.add("Objects", links::objects(data)?);
     }
     all.add("Blocks", Node::List(out));
     Ok(all.done())
@@ -734,6 +868,9 @@ impl Shape {
 }
 
 pub fn collision(data: &[u8]) -> Result<Collision> {
+    if let Some(ground) = links::ground(data) {
+        return collision(&data[ground]);
+    }
     let outer = Outer::read(data)?;
     let mut mesh = Shape::read(&Tag::read(data, 0x30)?.0)?.mesh()?;
     mesh.materials = outer.materials;
@@ -1157,6 +1294,10 @@ fn top(ranges: &[Range]) -> Vec<[u8; 128]> {
 
 /// Tauscht das Netz in einer Kollisionsdatei aus. Alles andere kommt aus der alten Datei.
 pub fn with_collision(data: &[u8], mesh: &Collision) -> Result<Vec<u8>> {
+    if let Some(ground) = links::ground(data) {
+        let new = with_collision(&data[ground.clone()], mesh)?;
+        return links::with_ground(data, ground, &new);
+    }
     let (tag, end) = Tag::read(data, 0x30)?;
     let old = Shape::read(&tag)?;
     let mut faces = Vec::new();
@@ -1316,7 +1457,7 @@ pub fn boxes_ok(data: &[u8]) -> (usize, usize) {
     (count, bad)
 }
 
-/// Unverändert neu schreiben, muss wieder genau die gleiche Datei ergeben.
+/// Einfach nochmal schreiben, ohne was zu ändern. Da muss genau die gleiche Datei rauskommen.
 #[doc(hidden)]
 pub fn same_again(data: &[u8]) -> Result<Vec<u8>> {
     let (tag, end) = Tag::read(data, 0x30)?;
@@ -1327,4 +1468,104 @@ pub fn same_again(data: &[u8]) -> Result<Vec<u8>> {
         &Shape::read(&tag)?,
         &Outer::read(data)?.materials,
     )
+}
+
+pub(crate) const ONE_ITEM: u32 = 0x1000_0000;
+pub(crate) const MANY_ITEMS: u32 = 0x2000_0000;
+
+/// Alle Zeiger in einem Stück: wo sie stehen und ob es die kurzen sind. Leere lass ich weg.
+pub(crate) fn pointers(tag: &Tag<'_>, kind: usize, at: usize) -> Result<Vec<(usize, bool)>> {
+    fn walk(tag: &Tag<'_>, kind: usize, at: usize, out: &mut Vec<(usize, bool)>) -> Result<()> {
+        let t = tag.real(kind);
+        match t.format & 0x1f {
+            6 if tag.r.u64(at)? != 0 => out.push((at, false)),
+            7 => {
+                if t.parent != 0 {
+                    walk(tag, t.parent, at, out)?;
+                }
+                for field in t.fields.iter().filter(|f| f.flags & 1 == 0) {
+                    walk(tag, field.kind, at + field.offset, out)?;
+                }
+            }
+            8 if t.format & 0x20 != 0 => {
+                let size = tag.real(t.sub).size;
+                for i in 0..(t.format >> 8) as usize {
+                    walk(tag, t.sub, at + i * size, out)?;
+                }
+            }
+            8 if t.size == 8 && tag.r.u32(at + 4)? != 0 => out.push((at, true)),
+            8 if t.size > 8 && tag.r.u32(at + 8)? != 0 => out.push((at, false)),
+            _ => {}
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(tag, kind, at, &mut out)?;
+    Ok(out)
+}
+
+/// Die oberen Bits aus der Liste der Stücke
+pub(crate) fn flags(data: &[u8], at: usize) -> Result<Vec<u32>> {
+    let (tag, end) = Tag::read(data, at)?;
+    let (from, to) = part(&parts(data, at + 8, end)?, b"INDX")?;
+    let (from, _) = part(&parts(data, from, to)?, b"ITEM")?;
+    (0..tag.items.len())
+        .map(|i| Ok(tag.r.u32(from + i * 12)? & 0xff00_0000))
+        .collect()
+}
+
+/// Das oberste Stück von einem Block, ohne die Sachen dahinter
+pub(crate) fn root(block: &[u8]) -> Option<Vec<u8>> {
+    let (tag, _) = Tag::read(block, 0).ok()?;
+    let item = tag.items.get(1)?;
+    let size = tag.real(item.kind).size;
+    Some(tag.r.slice(tag.data + item.offset, size).ok()?.to_vec())
+}
+
+pub(crate) fn knows(block: &[u8], names: &std::collections::BTreeSet<&str>) -> bool {
+    let Ok((tag, _)) = Tag::read(block, 0) else {
+        return false;
+    };
+    let known: HashSet<&str> = tag.types.iter().map(|t| t.name.as_str()).collect();
+    names.iter().all(|n| known.contains(n))
+}
+
+/// Neuer Block mit den Typen aus einem alten. Stücke sind Name, Bits, Stelle und Anzahl.
+pub(crate) fn pack(
+    origin: &[u8],
+    content: &[u8],
+    items: &[(&str, u32, usize, usize)],
+) -> Result<Vec<u8>> {
+    let (tag, end) = Tag::read(origin, 0)?;
+    let mut table = vec![0; 12];
+    for (name, flags, at, count) in items {
+        let Some(kind) = tag.types.iter().position(|t| t.name == *name) else {
+            return invalid(format!("The file does not know the type {name}"));
+        };
+        table.extend((kind as u32 | flags).to_le_bytes());
+        table.extend((*at as u32).to_le_bytes());
+        table.extend((*count as u32).to_le_bytes());
+    }
+    let head = |from: usize| origin[from - 8..from].to_vec();
+    let mut inner = Vec::new();
+    for (name, from, to) in parts(origin, 8, end)? {
+        match &name {
+            b"DATA" => inner.extend(section(head(from), content)),
+            b"INDX" => {
+                let list = parts(origin, from, to)?;
+                let mut index = Vec::new();
+                for (name, from, to) in list {
+                    let own = if &name == b"ITEM" {
+                        &table
+                    } else {
+                        &origin[from..to]
+                    };
+                    index.extend(section(head(from), own));
+                }
+                inner.extend(section(head(from), &index));
+            }
+            _ => inner.extend(&origin[from - 8..to]),
+        }
+    }
+    Ok(section(origin[..8].to_vec(), &inner))
 }

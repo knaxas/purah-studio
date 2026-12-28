@@ -1,4 +1,4 @@
-//! Angaben zum Mod für andere: Name, Version, Beschreibung, Bild und wählbare Extras
+//! Was andere über den Mod wissen wollen: Name, Version, Beschreibung, Bild und Extras zum Aussuchen
 use std::{
     fs,
     path::{Path, PathBuf},

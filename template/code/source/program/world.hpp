@@ -30,7 +30,8 @@ namespace world {
     // Component number of an actor, 0 if it's not there. The numbers are in the documentation.
     uintptr_t Component(totk::ActorBase* actor, int index);
 
-    // pushes Link, y is up
+    // Pushes Link, y is up. Only works while he is in the air, so on the ground lift him
+    // half a meter with game::SetTransform first and push during the next three frames.
     void Push(totk::ActorBase* link, const totk::Vec3f& speed);
 
     // murmur3, that's how the game turns names into numbers

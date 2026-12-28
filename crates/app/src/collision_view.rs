@@ -4,8 +4,9 @@ use std::{path::PathBuf, sync::Arc};
 use eframe::egui::{self, Color32, ColorImage, Context, Sense, TextureHandle, TextureOptions, Ui};
 use formats::havok::{self, Collision};
 use model::{
-    collision, gltf,
+    collision, figure,
     render::{self, Camera},
+    scene,
 };
 
 use crate::{jobs::Job, model_view::steer, shared::BAD};
@@ -61,10 +62,7 @@ impl CollisionView {
     fn show(&mut self, data: Arc<Vec<u8>>) {
         self.data = data;
         self.own = havok::collision(&self.data).ok().map(Arc::new);
-        let all = match &self.own {
-            Some(own) => collision::preview(std::slice::from_ref(&**own)),
-            None => collision::preview(&havok::meshes(&self.data)),
-        };
+        let all = collision::preview(&havok::meshes(&self.data));
         self.triangles = all.iter().map(|m| m.triangles.len() / 3).sum();
         self.meshes = all;
         self.texture = None;
@@ -95,7 +93,7 @@ impl CollisionView {
             {
                 self.export(ui.ctx());
             }
-            let replace = egui::Button::new("Replace from glTF …");
+            let replace = egui::Button::new("Replace …");
             let hint = "Name your meshes Material_0, Material_1 … to choose the material";
             let replace = ui
                 .add_enabled(ready && !read_only, replace)
@@ -139,7 +137,7 @@ impl CollisionView {
     }
 
     fn replace(&mut self, ctx: &Context) {
-        let dialog = rfd::FileDialog::new().add_filter("glTF", &["glb", "gltf"]);
+        let dialog = rfd::FileDialog::new().add_filter("3D model", &figure::ENDINGS);
         if let Some(path) = dialog.pick_file() {
             self.import(ctx, path);
         }
@@ -149,8 +147,8 @@ impl CollisionView {
         let Some(own) = self.own.clone() else { return };
         let data = self.data.clone();
         self.job = Some(Job::start(ctx, move |_| {
-            let scene = gltf::read(&path).map_err(|e| e.to_string())?;
-            let new = collision::import(&scene.meshes, &own.materials);
+            let meshes = scene::meshes(&path).map_err(|e| e.to_string())?;
+            let new = collision::import(&meshes, &own.materials);
             let new = new.map_err(|e| e.to_string())?;
             let data = havok::with_collision(&data, &new).map_err(|e| e.to_string())?;
             Ok(Done::New(data))

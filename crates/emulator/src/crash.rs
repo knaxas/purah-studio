@@ -6,7 +6,7 @@ use std::{
 
 use toolchain::{Control, run};
 
-/// Wem ein Modul gehört, egal wie es im Log gerade heißt
+/// Zu wem ein Modul gehört, egal wie es im Log gerade heißt
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Module {
     Game,
@@ -113,7 +113,7 @@ impl Modules {
         self.by_address(address)
     }
 
-    /// Sucht `main:0x123`, `subsdk9+0x123` und absolute Adressen.
+    /// Findet `main:0x123`, `subsdk9+0x123` und ganz normale Adressen.
     pub fn find(&self, line: &str) -> Option<Address> {
         for (at, _) in line.match_indices("0x") {
             let Some((value, _)) = hex(&line[at + 2..]) else {
@@ -145,7 +145,7 @@ pub struct Place {
     pub line: usize,
 }
 
-/// Quellzeilen zu Offsets im eigenen Modul, eingebettete Funktionen von innen nach außen
+/// Codezeilen zu Offsets im eigenen Mod, bei eingebauten Funktionen von innen nach außen
 pub fn source_lines(devkitpro: &Path, root: &Path, offset: u32) -> Result<Vec<Place>, String> {
     let elf = root.join("code/code.elf");
     if !elf.is_file() {
@@ -172,7 +172,7 @@ pub fn source_lines(devkitpro: &Path, root: &Path, offset: u32) -> Result<Vec<Pl
     Ok(places.collect())
 }
 
-/// Im ELF stehen die Pfade vom subst-Laufwerk, entscheidend ist der Teil ab `code/`.
+/// Im ELF stehen die Pfade vom subst-Laufwerk, wichtig ist nur der Teil ab `code/`.
 fn real_path(text: &str, root: &Path) -> Option<PathBuf> {
     let text = text.replace('\\', "/");
     let at = text.find("/code/")?;

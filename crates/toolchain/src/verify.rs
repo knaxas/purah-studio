@@ -7,7 +7,7 @@ use crate::{
 
 const TEST_CODE: &str =
     "#include <switch.h>\nextern \"C\" int purah_test() { return MAKEHOSVERSION(1, 0, 0); }\n";
-/// Probiert ein Werkzeug wirklich aus. `template` ist ein Mod-Gerüst mit `build.ps1`.
+/// Probiert ein Werkzeug echt aus. `template` ist ein leerer Mod mit `build.ps1`.
 pub fn verify(
     id: ToolId,
     path: &Path,

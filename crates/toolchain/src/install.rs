@@ -25,7 +25,7 @@ enum Action {
     Packages { python: PathBuf },
 }
 
-/// Alles, was der Benutzer vor dem Download sehen muss
+/// Alles, was man vor dem Download wissen sollte
 #[derive(Clone, Debug)]
 pub struct Offer {
     pub id: ToolId,

@@ -15,13 +15,13 @@ pub struct Analysis<'a> {
     pub jdk: Option<&'a Path>,
     pub elf: &'a Path,
     pub symbols: Option<&'a Path>,
-    /// Hier landen Ghidra-Projekt, Funktionsliste und C-Code
+    /// Hier landet alles von Ghidra: Projekt, Funktionsliste und C-Code
     pub folder: &'a Path,
     /// Zum Testen: nur so viele Teile dekompilieren
     pub limit: Option<usize>,
 }
 
-/// Lässt Ghidra im Hintergrund laufen. Nach einem Abbruch geht es mit dem Rest weiter.
+/// Lässt Ghidra im Hintergrund laufen. Bricht man ab, geht es später mit dem Rest weiter.
 pub fn analyze(job: &Analysis<'_>, control: &Control) -> Result<PathBuf, ToolError> {
     let error = |e: std::io::Error| ToolError::io("Folder for the analysis")(e);
     let scripts = job.folder.join("scripts");

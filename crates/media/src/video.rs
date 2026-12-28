@@ -1,5 +1,27 @@
 //! WebM, davon nur die Eckdaten. Abspielen kann das ein richtiger Player besser.
+use std::{
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
 use crate::{Error, Result, fail, slice};
+
+/// Was `ffmpeg` alles umwandeln kann, steht so auch im Dateidialog
+pub const ENDINGS: [&str; 8] = ["webm", "mp4", "mkv", "mov", "avi", "m4v", "wmv", "gif"];
+
+fn program() -> Option<PathBuf> {
+    if let Some(own) = std::env::var_os("PURAH_FFMPEG").map(PathBuf::from) {
+        return own.is_file().then_some(own);
+    }
+    let name = if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
+    let folders = std::env::var_os("PATH").unwrap_or_default();
+    let mut all = std::env::split_paths(&folders).map(|f| f.join(name));
+    all.find(|p| p.is_file())
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Video {
@@ -49,6 +71,81 @@ impl Video {
         Ok(video)
     }
 
+    /// Macht aus irgendeinem Video eins, wie es das Spiel an dieser Stelle hat. Ton haben die im
+    /// Spiel nie, der liegt woanders.
+    pub fn convert(&self, path: &Path) -> Result<Vec<u8>> {
+        let error = |e: std::io::Error| Error(format!("{} cannot be read: {e}", path.display()));
+        let mut start = Vec::new();
+        let file = std::fs::File::open(path).map_err(error)?;
+        std::io::Read::read_to_end(&mut std::io::Read::take(file, 4), &mut start).map_err(error)?;
+        if Self::detect(&start) {
+            let data = std::fs::read(path).map_err(error)?;
+            let new = Self::open(&data)?;
+            let fits = [new.width, new.height] == [self.width, self.height];
+            if fits && new.codecs == self.codecs {
+                return Ok(data);
+            }
+        }
+        let Some(program) = program() else {
+            return fail(
+                "Converting videos needs ffmpeg. Install it from ffmpeg.org, or use a VP9 video \
+                 in a .webm file with the same size",
+            );
+        };
+        let failed = |e: std::io::Error| Error(format!("ffmpeg did not run: {e}"));
+        let folder = tempfile::tempdir().map_err(failed)?;
+        let to = folder.path().join("video.webm");
+        let (w, h) = (self.width, self.height);
+        // nichts verzerren, lieber schwarze balken
+        let picture = format!(
+            "scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:-1:-1,setsar=1,fps=30"
+        );
+        let mut command = Command::new(program);
+        command
+            .args(["-v", "error", "-nostdin", "-y", "-i"])
+            .arg(path)
+            .args([
+                "-map",
+                "0:v:0",
+                "-an",
+                "-sn",
+                "-map_metadata",
+                "-1",
+                "-vf",
+                &picture,
+            ])
+            .args([
+                "-c:v",
+                "libvpx-vp9",
+                "-profile:v",
+                "0",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .args([
+                "-b:v",
+                "3M",
+                "-deadline",
+                "good",
+                "-cpu-used",
+                "4",
+                "-row-mt",
+                "1",
+            ])
+            .arg(&to)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null());
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+        let output = command.output().map_err(failed)?;
+        if !output.status.success() {
+            let text = String::from_utf8_lossy(&output.stderr);
+            let last = text.trim().lines().last().unwrap_or("unknown error");
+            return fail(format!("This video cannot be converted: {last}"));
+        }
+        std::fs::read(&to).map_err(failed)
+    }
+
     fn walk(&mut self, data: &[u8]) -> Result<()> {
         let mut at = 0;
         while at < data.len() {
@@ -81,5 +178,49 @@ impl Video {
                 .ok_or_else(|| Error("The video file is damaged".into()))?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn other_videos_get_converted() {
+        let Some(program) = program() else {
+            eprintln!("ffmpeg fehlt, Test übersprungen");
+            return;
+        };
+        let folder = tempfile::tempdir().unwrap();
+        let from = folder.path().join("a b.mp4");
+        let done = Command::new(program)
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=s=200x200:r=24:d=1",
+            ])
+            .arg(&from)
+            .status()
+            .unwrap();
+        assert!(done.success());
+        let old = Video {
+            width: 320,
+            height: 180,
+            codecs: vec!["V_VP9".into()],
+            ..Video::default()
+        };
+        let data = old.convert(&from).unwrap();
+        let new = Video::open(&data).unwrap();
+        assert_eq!((new.width, new.height), (320, 180));
+        assert_eq!(new.codecs, old.codecs);
+        assert!((new.seconds - 1.0).abs() < 0.1, "{new:?}");
+        let fits = folder.path().join("fertig.webm");
+        std::fs::write(&fits, &data).unwrap();
+        assert_eq!(old.convert(&fits).unwrap(), data);
+        std::fs::write(&from, b"kein video").unwrap();
+        assert!(old.convert(&from).is_err());
     }
 }

@@ -6,7 +6,7 @@ use crate::{
     tree::{Fields, Node},
 };
 
-/// Aufbau eines Knotens: Name der Art, wo die Verbindungen stehen, und was jede davon trägt
+/// Wie ein Knoten aussieht: Name der Art, wo die Verbindungen stehen und was an jeder dranhängt
 pub fn layout(kind: u16) -> Option<(&'static str, Option<usize>, &'static [Field])> {
     use Field::{F32, Int, Tag, Text};
     Some(match kind {
@@ -56,7 +56,7 @@ struct File<'a> {
 }
 
 impl File<'_> {
-    /// Wertepaar: Ist das erste Wort gesetzt, kommt der Wert zur Laufzeit aus einer Variable.
+    /// Zwei Werte: Steht im ersten was drin, kommt der echte Wert erst im Spiel aus einer Variable.
     fn pair(&self, at: usize, field: Field) -> Result<Node> {
         let (source, value) = (self.pool.r.u32(at)?, self.pool.r.u32(at + 4)?);
         if source != 0 {

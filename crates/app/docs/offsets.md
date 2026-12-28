@@ -27,7 +27,7 @@ To call a function you also have to know what goes into the brackets. This is wh
 
 ## Why they break with every update
 
-Imagine someone builds a new house at the start of the street. Everything behind it moves. An update does the same, so after an update **every** address is different. Fields move less often, but they do: in 1.2.1 everything in an actor sits 8 further back.
+Imagine someone builds a new house at the start of the street. Everything behind it moves. An update does the same, so after an update **every** address is different. Fields move less often, but they do: since 1.1.0 everything in an actor sits 8 further back.
 
 If your mod crashes right at the start, the version is almost always the reason.
 
@@ -43,12 +43,12 @@ In the lists every entry has a dot:
 
 Some names and addresses come from the great work of the totk-lotuskit project by aquacluck. The rest was found and checked with Ghidra.
 
-## One mod for two versions
+## One mod for every version
 
-An address is different in every version of the game. In your code you can write both of them down, the mod takes the right one while it runs:
+An address is different in every version of the game. In your code you can write all of them down, the mod takes the right one while it runs:
 
 ```cpp top
-constexpr totk::ByVersion EquipChangeState{0x00fabc50, 0x00fa905c}; // 1.0.0, 1.2.1
+constexpr totk::ByVersion EquipChangeState{0x00fabc50, 0x00fdcd00, 0x00fd76c0, 0x00fc7c84, 0x00fa905c}; // 1.0.0, 1.1.0, 1.1.1, 1.2.0, 1.2.1
 ```
 
-`EquipChangeState` now works everywhere you would use a number, also in `InstallAtOffset`. The template does the same with everything in `totk.hpp`. Fields can move too: in 1.2.1 everything in an actor from its name on sits 8 bytes further back.
+`EquipChangeState` now works everywhere you would use a number, also in `InstallAtOffset`. The template does the same with everything in `totk.hpp`. It always needs all five numbers, "Copy as code" in the {{link offsetlist}} gives you the finished line. Fields can move too: since 1.1.0 everything in an actor from its name on sits 8 bytes further back.

@@ -1,4 +1,4 @@
-//! Knoten und Verbindungen, damit die Oberfläche nicht jedes Format einzeln kennen muss
+//! Knoten und Verbindungen, damit die Oberfläche nicht jedes Format extra können muss
 use crate::{Result, ainb_edit, asb_edit, evfl_edit, invalid};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

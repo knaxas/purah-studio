@@ -17,7 +17,7 @@ This is what the mod will do. Play with the two sliders and watch the hearts.
 5. Set it to 5 seconds, so you don't have to wait long.
 6. Also add **Show hearts as a number**. Then you see right away if it works. The number needs a font that you have to add once, see the end of {{link trouble}}. Without it, just watch Link's hearts.
 7. Press **F5**. The mod gets built and copied to your emulator.
-8. Start the game with version 1.0.0 or 1.2.1 and load a save.
+8. Start the game with version 1.0.0, 1.1.0, 1.1.1, 1.2.0 or 1.2.1 and load a save.
 
 {{do easy | Open Easy mode}}
 

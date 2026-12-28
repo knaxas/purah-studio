@@ -35,6 +35,6 @@ For a real Switch, see {{link share}}.
 
 ## Which game version?
 
-Code mods only work with the exact versions they were made for. The mod template and Easy mode are made for **1.0.0** and **1.2.1**. Changed game files are less picky, but build them for the version you play too.
+Code mods only work with the exact versions they were made for. The mod template and Easy mode are made for **1.0.0**, **1.1.0**, **1.1.1**, **1.2.0** and **1.2.1**. Changed game files are less picky, but build them for the version you play too.
 
 > warn: The emulator decides which version runs. If you have an update installed there, you can turn it off in the emulator to play 1.0.0.

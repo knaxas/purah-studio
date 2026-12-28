@@ -11,7 +11,7 @@ use crate::{
 
 type Check = Result<GameDump, String>;
 
-/// Auswahl von RomFS und ExeFS samt Prüfung, für Assistent und Einstellungen
+/// Hier sucht man RomFS und ExeFS aus und sieht gleich, ob sie passen. Für Assistent und Einstellungen
 #[derive(Default)]
 pub struct FolderPicker {
     pub romfs: String,

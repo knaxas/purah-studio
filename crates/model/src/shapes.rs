@@ -31,7 +31,7 @@ pub struct Lod {
     pub(crate) wide: bool,
     pub count: usize,
     pub(crate) first: usize,
-    pub(crate) parts: Vec<(usize, usize)>,
+    pub parts: Vec<(usize, usize)>,
 }
 
 #[derive(Clone, Debug)]
@@ -145,7 +145,49 @@ impl Model {
         !self.geometry.is_empty()
     }
 
-    /// Die rohen Werte einer Eigenschaft, eine Zeile je Punkt
+    pub fn body(&self) -> &[u8] {
+        &self.body
+    }
+
+    /// Rechnet nach einer Änderung aus, wo die Knochen jetzt im Modell sind.
+    pub fn update_bones(&mut self) {
+        for i in 0..self.bones.len() {
+            let bone = &self.bones[i];
+            let mut world = math::compose(bone.scale, bone.rotation, bone.position);
+            if let Some(parent) = bone.parent {
+                world = math::multiply(&self.bones[parent].world, &world);
+            }
+            self.bones[i].world = world;
+        }
+    }
+
+    /// Schreibt geänderte Knochenpositionen in die Datei, samt den Gegenstücken für die Haut.
+    pub fn write_bones(&mut self) -> Result<()> {
+        let source = Source::new(&self.body);
+        let skeleton = source.pointer(source.pointer(0x28)? + 0x18)?;
+        let bones = source.pointer(skeleton + 0x10)?;
+        let inverse = source.pointer(skeleton + 0x20)?;
+        let smooth = source.index(skeleton + 0x3a)?;
+        self.update_bones();
+        let mut values = Vec::new();
+        for (i, bone) in self.bones.iter().enumerate() {
+            values.push((bones + i * 0x58 + 0x4c, bone.position.to_vec()));
+        }
+        for (i, &bone) in self.skin.iter().take(smooth).enumerate() {
+            let back = math::invert(&self.bones[bone].world);
+            values.push((inverse + i * 48, back.as_flattened().to_vec()));
+        }
+        for (at, list) in values {
+            let raw: Vec<u8> = list.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let Some(place) = self.body.get_mut(at..at + raw.len()) else {
+                return fail("The skeleton is damaged");
+            };
+            place.copy_from_slice(&raw);
+        }
+        Ok(())
+    }
+
+    /// Die rohen Werte von einer Eigenschaft, eine Zeile pro Punkt
     pub fn values(&self, shape: &Shape, attribute: &Attribute) -> Result<Vec<[f32; 4]>> {
         let (start, stride) = shape.buffers[attribute.buffer];
         let mut out = Vec::with_capacity(shape.vertices);

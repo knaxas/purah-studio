@@ -30,7 +30,7 @@ This is a real line of thought from a mod. Click any word to find out where it c
 {{card basics | I can't code at all | What a variable is, what "if" means, with demos you can click on.}}
 {{card game | I can code, but I've never modded TotK | How the game is built, who Link is and how to find things.}}
 {{card files | I don't want to code | Change texts, enemies and weapons. You edit a number, press F5, done.}}
-{{card offsetlist | I just need an offset | Every address we know, searchable, for 1.0.0 and 1.2.1.}}
+{{card offsetlist | I just need an offset | Every address we know, searchable, for every version from 1.0.0 to 1.2.1 except 1.1.2.}}
 {{card trouble | Something doesn't work | The usual problems and how to get out of them.}}
 
 > tip: Press F1 at any time to come back here. The search box on the left looks through all tabs.

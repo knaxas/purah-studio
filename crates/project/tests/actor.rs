@@ -18,8 +18,18 @@ fn dump(version: &str) -> Option<std::path::PathBuf> {
 
 #[test]
 fn copied_actors_are_registered_everywhere() {
-    for version in ["1.0.0", "1.2.1"] {
-        let Some(dump) = dump(version) else { return };
+    std::thread::scope(|s| {
+        for version in project::easy::VERSIONS {
+            s.spawn(move || copied_in(version));
+        }
+    });
+}
+
+fn copied_in(version: &str) {
+    {
+        let Some(dump) = dump(version).filter(|d| d.is_dir()) else {
+            return;
+        };
         let dir = tempfile::tempdir().unwrap();
         let ws = Workspace::open(&dump, Some(dir.path().to_owned())).unwrap();
         for from in ["Weapon_Sword_070", "Enemy_Bokoblin_Junior", "Item_Fruit_A"] {

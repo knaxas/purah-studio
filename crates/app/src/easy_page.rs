@@ -14,7 +14,7 @@ use crate::{
     shared::{BAD, GOOD, Shared, WARNING},
 };
 
-/// Einsteiger-Bereich: fertige Funktionen anklicken statt selbst schreiben
+/// Easy Mode: fertige Funktionen anklicken statt selbst schreiben
 #[derive(Default)]
 pub struct Easy {
     root: Option<PathBuf>,
@@ -114,7 +114,7 @@ impl Easy {
         if version.is_some_and(|v| !easy::VERSIONS.contains(&v)) {
             let text = format!(
                 "These functions only work with the game versions {}. Your mod is set to {}, you can change that in the Mod menu.",
-                easy::VERSIONS.join(" and "),
+                easy::VERSIONS.join(", "),
                 version.unwrap_or_default()
             );
             ui.colored_label(WARNING, text);
@@ -223,7 +223,7 @@ impl Easy {
         }
     }
 
-    /// Startwerte, aber mit Tasten, die noch keine andere Funktion benutzt
+    /// Startwerte, aber mit Tasten, die noch keine andere Funktion belegt
     fn free_buttons(&self, recipe: &Recipe) -> Vec<Value> {
         let used: Vec<&Value> = self.values.iter().flatten().collect();
         let mut values = recipe.defaults();

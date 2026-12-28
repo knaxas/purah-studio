@@ -96,11 +96,44 @@ To go from an item name to its file, open `ActorMsg/PouchContent.msbt`, press Ct
 For everyday changes you don't have to look for files. Under **View**, **Workshop** you can:
 
 - edit the values of an item or enemy as a form,
-- make a **new actor** from an existing one, with its own name and text,
+- see **Your actors**: everything that exists only in your mod, with its name and place on the map. Click one to change it,
+- **create something new**: a weapon, bow, shield, armor, chest, enemy, item or object (see below),
 - change one value in many files at once, like all Bokoblins,
 - find out where a name is used,
 - check your mod for mistakes,
 - import another mod and merge it with yours, entry by entry.
+
+### Create something new
+
+1. Choose what it should be and search for a template. You can type the name from the game, like `Master Sword`.
+2. Give it a **New name** for the files and a **Shown name** for the game.
+3. Set the values. Which ones you see depends on the template. Weapons also have a **Special effect**, for example one that comes back when thrown.
+4. **Own model and textures** copies the look, so changes in Blender do not touch the original. With **Looks like** it takes the look of something else of the same kind. If that has other bones, it is fitted onto the template.
+5. **3D model** puts any model from the internet onto your copy, see below.
+6. **Put it on the map** takes the same numbers as the map in the game. A chest also gets its content here. Close to villages the game removes enemies when you come near, you get a warning then.
+
+The result lists all new files. Loot, attacks and everything else are under **Edit values**.
+
+Some enemies and dyed armor switch between several color textures. The result tells you which ones still come from the original.
+
+### Use any 3D model
+
+Drag a `.glb`, `.gltf`, `.vrm`, `.fbx`, `.obj`, `.dae`, `.pmx`, `.stl` or `.zip` file into the window while **Create something new** is open, or click **Choose a 3D model …**. Purah Studio does the rest:
+
+- it finds arms, legs and head, even if the bones have other names, and fits them onto the bones of the template. Your model then moves and fights like the template.
+- it puts all pictures onto one texture and shows you the result. Drag the picture to turn it.
+
+What works best:
+
+- Use `Enemy_Bokoblin_Junior` as template. Horns are separate items, tick **Remove the horns** to get rid of them.
+- **Own proportions** is on from the start: arms and legs stay as long as in your model, and the bones of the template change instead. Without it your model is stretched to the template, which looks odd with the long arms of a Bokoblin.
+- Yiga like `Enemy_Assassin_Junior` are built like a human, but the game removes them right away if they see nobody when they appear. You get a warning then.
+- Models without bones should stand upright with their arms stretched out to the sides. For weapons and objects you can turn and resize the model until it fits.
+- Big models are reduced to about 45,000 triangles on their own. For far away there are simpler versions.
+- **Own movements** uses the animations of your file instead of those of the template. Only then extra bones, for example for hair or a cape, move along. Without them the hair stays stiff on the head.
+- Pictures that are not inside the file belong next to it or into a folder called `textures`.
+
+See-through parts become solid, and only the colors are taken over, not the shine. Only publish models that you are allowed to share.
 
 ## AI, events and animations
 

@@ -97,8 +97,18 @@ impl Tile {
     }
 }
 
+/// Womit eine Materialnummer aus `.mate` gemalt wird
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Material {
+    /// Ebene in `MaterialAlb`, das ist nicht dieselbe Nummer
+    pub layer: u8,
+    /// Wie oft sich das Bild pro Meter wiederholt
+    pub repeat: f32,
+}
+
 pub struct Scene {
     pub tiles: Vec<Tile>,
+    pub grounds: Vec<Material>,
     /// So viele Meter sind der größte Höhenwert.
     pub height: f32,
 }
@@ -123,8 +133,18 @@ impl Scene {
                 size: real(at + 8)? * scale,
             })
         });
+        let list = 0x74 + r.offset(0x74)?;
+        let grounds = (0..r.offset(0x34)?).map(|i| {
+            let at = list + i * 4;
+            let at = at + r.offset(at)?;
+            Ok(Material {
+                layer: r.u32(at)? as u8,
+                repeat: real(at + 16)?,
+            })
+        });
         Ok(Self {
             tiles: tiles.collect::<Result<_>>()?,
+            grounds: grounds.collect::<Result<_>>()?,
             height,
         })
     }

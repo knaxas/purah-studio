@@ -1,4 +1,4 @@
-# Sammelt die Lizenztexte aller benutzten Rust-Pakete, die müssen bei der exe dabei sein.
+# Holt die Lizenztexte von allen Rust-Paketen, die wir benutzen. Die müssen bei der exe dabei sein.
 param([Parameter(Mandatory)][string]$Out)
 $ErrorActionPreference = 'Stop'
 $json = & cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc

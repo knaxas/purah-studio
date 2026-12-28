@@ -96,7 +96,7 @@ impl Ftp {
         Ok(())
     }
 
-    /// Lädt einen fertigen Mod nach `/atmosphere/contents/<Titel>`.
+    /// Schiebt einen fertigen Mod nach `/atmosphere/contents/<Titel>`.
     pub fn upload(
         &mut self,
         dist: &Path,

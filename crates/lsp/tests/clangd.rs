@@ -1,4 +1,4 @@
-//! Öffnet echte Mods in clangd (nur lesend). Braucht PURAH_TEST_DUMPS und PURAH_TEST_CLANGD.
+//! Macht echte Mods in clangd auf, ändert aber nix. Braucht PURAH_TEST_DUMPS und PURAH_TEST_CLANGD.
 use std::{
     collections::BTreeMap,
     fs,

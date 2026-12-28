@@ -33,7 +33,7 @@ impl Found {
         matches!(self.state, State::Found | State::Ready)
     }
 
-    /// Ändert sich Pfad oder Version, gilt ein alter Test nicht mehr.
+    /// Ist der Pfad oder die Version anders, zählt der alte Test nicht mehr.
     pub fn signature(&self) -> String {
         let path = self.path.as_deref().unwrap_or(Path::new(""));
         format!(

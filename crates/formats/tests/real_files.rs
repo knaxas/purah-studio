@@ -1,4 +1,4 @@
-//! Rundlauf über echte Spieldateien. Braucht PURAH_TEST_DUMPS, sonst übersprungen.
+//! Einmal rein und wieder raus mit echten Spieldateien. Ohne PURAH_TEST_DUMPS passiert hier nix.
 use std::{
     collections::BTreeMap,
     fs,
@@ -69,12 +69,23 @@ fn check(name: &str, data: &[u8], table: &Table) {
             TreeKind::Cai => ("Bauplan", tree(data)),
             TreeKind::Star => ("Namensliste", tree(data)),
             TreeKind::Save => ("Spielstand", tree(data)),
+            TreeKind::World(kind) => (kind.name(), tree(data)),
+            TreeKind::Extra(kind) if !kind.is_editable() => (
+                "Shader",
+                file.to_text().map(|_| true).map_err(|e| e.to_string()),
+            ),
+            TreeKind::Extra(kind) => (kind.name(), tree(data)),
+            TreeKind::Effect => ("Partikel", tree(data)),
             // ein original hat eine andere reihenfolge, der inhalt zählt
             TreeKind::Fcpx => ("BFCPX", same_text(data)),
         }
     } else {
         return;
     };
+    if name.contains(".bphsc") {
+        let new = formats::links::same_again(data).expect(name);
+        assert!(new == data, "{name}: Objektliste anders");
+    }
     {
         let mut table = table.lock().unwrap();
         let stats = table.entry(kind).or_default();
@@ -175,7 +186,7 @@ fn same_text(data: &[u8]) -> Result<bool, String> {
     Ok(codec.encode(&text).map_err(|e| e.to_string())? == data)
 }
 
-/// Unverändert muss es bytegleich sein. Danach einen Text und eine Zahl ändern:
+/// Ohne Änderung muss jedes Byte gleich sein. Danach einen Text und eine Zahl ändern:
 /// alles andere im Text darf sich nicht rühren.
 fn tree(data: &[u8]) -> Result<bool, String> {
     let (codec, text) = Codec::open(data).unwrap().map_err(|e| e.to_string())?;
@@ -284,6 +295,10 @@ fn round_trip(version: &str) {
         .and_then(|v| v.parse().ok())
         .unwrap_or(40);
     let romfs = Path::new(&root).join(format!("Dump_{version}/romfs"));
+    if !romfs.is_dir() {
+        eprintln!("übersprungen: kein Dump von {version}");
+        return;
+    }
     let dictionaries = zs::Dictionaries::from_romfs(&romfs).unwrap();
     let mut files = Vec::new();
     walk(&romfs, &mut files);
@@ -376,8 +391,92 @@ fn round_trip_100() {
 }
 
 #[test]
+fn round_trip_110() {
+    round_trip("1.1.0");
+}
+
+#[test]
+fn round_trip_111() {
+    round_trip("1.1.1");
+}
+
+#[test]
+fn round_trip_120() {
+    round_trip("1.2.0");
+}
+
+#[test]
 fn round_trip_121() {
     round_trip("1.2.1");
+}
+
+/// Höhlenkästen, Gras, Gebiete, Bruchstücke, Sichtlisten und ferne Bäume
+#[test]
+fn world_files() {
+    let Some(root) = std::env::var_os("PURAH_TEST_DUMPS") else {
+        eprintln!("übersprungen: PURAH_TEST_DUMPS ist nicht gesetzt");
+        return;
+    };
+    for version in ["1.0.0", "1.1.0", "1.1.1", "1.2.0", "1.2.1"] {
+        let romfs = Path::new(&root).join(format!("Dump_{version}/romfs"));
+        if !romfs.is_dir() {
+            continue;
+        }
+        let dictionaries = zs::Dictionaries::from_romfs(&romfs).unwrap();
+        let mut files = Vec::new();
+        let folders = [
+            "CaveBounding",
+            "Cull",
+            "Ecosystem/FieldMapArea",
+            "Forest",
+            "Game/DestructiblePiece",
+            "GrassStats",
+            "VolumeStats",
+        ];
+        folders
+            .iter()
+            .for_each(|f| walk(&romfs.join(f), &mut files));
+        // gras gibts tausendfach, und die anderen versionen sind fast gleich
+        let mut seen = 0;
+        files.retain(|f| {
+            let text = f.to_string_lossy();
+            let rare = text.contains("context") || text.contains("Forest");
+            seen += 1;
+            let step = match () {
+                () if text.contains("GrassStats") => 30,
+                () if text.contains("VolumeStats") => 9,
+                () => 1,
+            };
+            rare || seen % (step * if version == "1.1.1" { 1 } else { 9 }) == 0
+        });
+        let table = Table::default();
+        let next = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    while let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let name = path.strip_prefix(&romfs).unwrap().display().to_string();
+                        let data = dictionaries.decompress(&fs::read(path).unwrap()).unwrap();
+                        // eine sichtliste ist leer bis auf eine -1
+                        if data.len() > 4 {
+                            assert!(TreeFile::detect(&data).is_some(), "{name} ist unbekannt");
+                            check(&name, &data, &table);
+                        }
+                    }
+                });
+            }
+        });
+        println!("{version}: {} Dateien", files.len());
+        for (kind, stats) in table.into_inner().unwrap() {
+            println!("  {kind}: {} gut", stats.good);
+            assert!(
+                stats.errors.is_empty(),
+                "{kind}: {:?}",
+                &stats.errors[..stats.errors.len().min(5)]
+            );
+            assert_eq!(stats.good, stats.identical, "{kind}");
+        }
+    }
 }
 
 /// Effekt- und Tonverknüpfungen: unverändert gleich, und jeder zehnte Nutzer übersteht den Text.
@@ -450,7 +549,7 @@ fn ground_tiles_are_written_exactly() {
     assert!(counts.iter().all(|c| *c > 5), "{counts:?}");
 }
 
-/// Kaputte Dateien müssen eine Meldung geben, nie abstürzen.
+/// Kaputte Dateien sollen meckern und nicht gleich alles abschießen.
 #[test]
 fn damaged_files_never_panic() {
     let Some(root) = std::env::var_os("PURAH_TEST_DUMPS") else {
@@ -552,4 +651,240 @@ fn damaged_files_never_panic() {
         }
     });
     println!("{} beschädigte Fassungen probiert", tried.into_inner());
+}
+
+/// Stoff und Laufwege: Einträge verdoppeln, löschen und Texte verlängern. Nach dem Neulesen muss
+/// genau das drinstehen, was vorher im Text stand.
+#[test]
+fn physics_lists_can_grow_and_shrink() {
+    use formats::text::{Doc, Kind};
+
+    fn spots(doc: &mut Doc, turn: &mut impl FnMut(&mut Doc)) {
+        turn(doc);
+        match &mut doc.kind {
+            Kind::Scalar { .. } => {}
+            Kind::List(items) => items.iter_mut().for_each(|d| spots(d, turn)),
+            Kind::Map(items) => items.iter_mut().for_each(|d| spots(&mut d.1, turn)),
+        }
+    }
+    // die adressen dürfen sich ändern, wenn was umgezogen ist
+    fn tidy(text: &str) -> String {
+        let mut doc = Doc::parse(text).unwrap();
+        spots(&mut doc, &mut |d| {
+            if let Kind::Scalar { text, .. } = &mut d.kind
+                && text.starts_with("(see ")
+            {
+                "(see)".clone_into(text);
+            }
+            // hex-zeilen werden neu umgebrochen
+            if let Kind::List(items) = &mut d.kind {
+                let hex = |d: &Doc| match &d.kind {
+                    Kind::Scalar { text, quoted } if *quoted && text.len() % 2 == 0 => text
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit())
+                        .then(|| text.clone()),
+                    _ => None,
+                };
+                if let Some(lines) = items.iter().map(hex).collect::<Option<Vec<_>>>() {
+                    *items = vec![Doc::string(lines.concat())];
+                }
+            }
+        });
+        doc.to_text()
+    }
+
+    let Some(root) = std::env::var_os("PURAH_TEST_DUMPS") else {
+        eprintln!("übersprungen: PURAH_TEST_DUMPS ist nicht gesetzt");
+        return;
+    };
+    let romfs = Path::new(&root).join("Dump_1.1.1/romfs");
+    let dictionaries = zs::Dictionaries::from_romfs(&romfs).unwrap();
+    let read = |path: &Path| {
+        let data = fs::read(path).unwrap();
+        dictionaries.decompress(&data).unwrap()
+    };
+    let mut samples = Vec::new();
+    let list = |dir: &str| -> Vec<PathBuf> {
+        let mut all = Vec::new();
+        walk(&romfs.join(dir), &mut all);
+        all.sort();
+        all
+    };
+    let armor = list("Pack/Actor").into_iter();
+    let armor = armor.filter(|p| p.to_string_lossy().contains("Armor_"));
+    for path in armor.step_by(23) {
+        let data = read(&path);
+        let pack = Sarc::parse(&data).unwrap();
+        let cloth = pack.files.iter().filter(|f| f.name.ends_with(".bphcl"));
+        samples.extend(cloth.map(|f| f.data.to_vec()));
+    }
+    let cloth = samples.len();
+    samples.extend(list("Phive/NavMesh").iter().step_by(11).map(|p| read(p)));
+    let (mut grown, mut texts) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..8 {
+            s.spawn(|| {
+                while let Some(data) = samples.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let same = formats::havok_edit::same_again(data).unwrap();
+                    assert!(same.as_ref() == Some(data));
+                    let (codec, text) = Codec::open(data).unwrap().unwrap();
+                    assert!(codec.encode(&text).unwrap() == *data);
+                    let mut count = 0;
+                    spots(&mut Doc::parse(&text).unwrap(), &mut |_| count += 1);
+                    for round in 0..24 {
+                        let mut doc = Doc::parse(&text).unwrap();
+                        let (mut at, mut kind) = (0, "");
+                        let aim = count * (round * 7 % 24) / 24;
+                        spots(&mut doc, &mut |d| {
+                            at += 1;
+                            if at < aim || !kind.is_empty() {
+                                return;
+                            }
+                            match &mut d.kind {
+                                Kind::List(items) if round % 3 == 0 && items.len() > 1 => {
+                                    items.remove(items.len() / 2);
+                                    kind = "weg";
+                                }
+                                Kind::List(items) if round % 3 == 1 => {
+                                    let copy = items[items.len() / 2].clone();
+                                    items.insert(items.len() / 2, copy);
+                                    kind = "dazu";
+                                }
+                                Kind::Scalar { text, quoted } if round % 3 == 2 && *quoted => {
+                                    text.push_str(" viel länger als vorher");
+                                    kind = "text";
+                                }
+                                _ => {}
+                            }
+                        });
+                        if kind.is_empty() {
+                            continue;
+                        }
+                        let wanted = doc.to_text();
+                        let new = match codec.encode(&wanted) {
+                            Ok(new) => new,
+                            // feste felder und hex-zeilen, da muss es meckern
+                            Err(e) => {
+                                let e = e.to_string();
+                                let fair = ["not add", "characters", "only for", "Invalid hex"];
+                                assert!(fair.iter().any(|f| e.contains(f)), "{kind} {e}");
+                                continue;
+                            }
+                        };
+                        let (codec, text) = Codec::open(&new).unwrap().unwrap();
+                        let long = |t: &str| t.contains("entries)") || t.contains("bytes)");
+                        let (own, wanted) = (tidy(&text), tidy(&wanted));
+                        let other = own.lines().zip(wanted.lines()).find(|(a, b)| a != b);
+                        assert!(own == wanted || long(&text), "{kind} {round} {other:?}");
+                        assert!(codec.encode(&text).unwrap() == new);
+                        let counter = if kind == "text" { &texts } else { &grown };
+                        counter.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+    });
+    let (grown, texts) = (*grown.get_mut(), *texts.get_mut());
+    eprintln!(
+        "{} Dateien ({cloth} Stoff), Listen {grown}, Texte {texts}",
+        samples.len()
+    );
+    assert!(cloth > 3 && grown > cloth * 4 && texts > cloth);
+}
+
+/// Karten-Kollision: Objekte rein und raus, und der Boden lässt sich ersetzen.
+#[test]
+fn scenes_can_be_rebuilt() {
+    let Some(root) = std::env::var_os("PURAH_TEST_DUMPS") else {
+        eprintln!("übersprungen: PURAH_TEST_DUMPS ist nicht gesetzt");
+        return;
+    };
+    let romfs = Path::new(&root).join("Dump_1.1.1/romfs");
+    let dictionaries = zs::Dictionaries::from_romfs(&romfs).unwrap();
+    let mut files = Vec::new();
+    walk(
+        &romfs.join("Phive/StaticCompoundBody/MainField"),
+        &mut files,
+    );
+    files.sort();
+    let (mut objects, mut grounds) = (0, 0);
+    for path in files.iter().step_by(files.len() / 8) {
+        let data = dictionaries.decompress(&fs::read(path).unwrap()).unwrap();
+        let (codec, text) = Codec::open(&data).unwrap().unwrap();
+        assert!(codec.encode(&text).unwrap() == data);
+        let old = formats::links::read(&data).unwrap();
+        let first = text.find("  - {Hash: ");
+        if let Some(at) = first.filter(|_| old.len() > 2) {
+            let end = at + text[at..].find('\n').unwrap() + 1;
+            let line = "  - {Hash: 0x1234567890abcdef, SRTHash: 77}\n";
+            let changed = format!("{}{line}{}", &text[..at], &text[end..]);
+            let new = codec.encode(&changed).unwrap();
+            let list = formats::links::read(&new).unwrap();
+            assert_eq!(list.len(), old.len());
+            assert_eq!((list[0].hash, list[0].srt), (0x1234_5678_90ab_cdef, 77));
+            assert_eq!(list[1..], old[1..]);
+            let less = format!("{}{}", &text[..at], &text[end..]);
+            let less = codec.encode(&less).unwrap();
+            assert_eq!(formats::links::read(&less).unwrap(), old[1..]);
+            let twice = format!("{}{}{}", &text[..end], &text[at..end], &text[end..]);
+            assert!(codec.encode(&twice).is_err());
+            assert_eq!(havok::meshes(&new).len(), havok::meshes(&data).len());
+            objects += 1;
+        }
+        if let Ok(mut ground) = havok::collision(&data) {
+            let count = ground.triangles.len();
+            ground.triangles.truncate(count / 2 + 1);
+            ground.surface.truncate(count / 2 + 1);
+            let new = havok::with_collision(&data, &ground).unwrap();
+            let again = havok::collision(&new).unwrap();
+            assert_eq!(again.materials, ground.materials);
+            assert!(again.triangles.len() <= count / 2 + 1 && again.triangles.len() > count / 3);
+            assert_eq!(formats::links::read(&new).unwrap(), old);
+            assert_eq!(havok::meshes(&new).len(), havok::meshes(&data).len());
+            let (codec, text) = Codec::open(&new).unwrap().unwrap();
+            assert!(codec.encode(&text).unwrap() == new);
+            grounds += 1;
+        }
+    }
+    eprintln!("Objekte {objects}, Böden {grounds}");
+    assert!(objects > 2 && grounds > 4);
+}
+
+/// Feste Kollision ganz zerlegen und neu bauen, dabei darf nichts verloren gehen.
+#[test]
+fn scenes_survive_a_rebuild() {
+    let Some(root) = std::env::var_os("PURAH_TEST_DUMPS") else {
+        eprintln!("übersprungen: PURAH_TEST_DUMPS ist nicht gesetzt");
+        return;
+    };
+    for version in ["1.0.0", "1.1.1", "1.2.1"] {
+        let romfs = Path::new(&root).join(format!("Dump_{version}/romfs"));
+        if !romfs.is_dir() {
+            continue;
+        }
+        let dictionaries = zs::Dictionaries::from_romfs(&romfs).unwrap();
+        let mut files = Vec::new();
+        walk(&romfs.join("Phive/StaticCompoundBody"), &mut files);
+        // die anderen versionen sind fast gleich
+        let step = if version == "1.1.1" { 1 } else { 12 };
+        let files: Vec<_> = files.iter().step_by(step).collect();
+        let next = AtomicUsize::new(0);
+        let done = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    while let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let data = dictionaries.decompress(&fs::read(path).unwrap()).unwrap();
+                        let same = formats::scene::same_again(&data);
+                        assert_eq!(same, Ok(vec![]), "{}", path.display());
+                        done.fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+            }
+        });
+        let done = done.into_inner();
+        println!("{version}: {done} Kacheln");
+        assert!(done > 100, "{version}");
+    }
 }

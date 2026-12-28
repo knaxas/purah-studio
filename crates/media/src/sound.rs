@@ -296,7 +296,7 @@ impl Sound {
         u32_at(&self.data, 8).unwrap_or(0)
     }
 
-    /// Prüfsumme neu berechnet, geht nur bei vollständigen Dateien
+    /// Rechnet die Prüfsumme neu, das geht nur, wenn die Datei komplett ist
     pub fn actual_checksum(&self) -> Result<u32> {
         let mut hash = crc32fast::Hasher::new();
         for c in 0..self.channels {

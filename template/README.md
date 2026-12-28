@@ -1,4 +1,4 @@
-# TotK mod template (1.0.0 and 1.2.1)
+# TotK mod template (1.0.0 to 1.2.1)
 
 Empty starting point for a code mod, based on [exlaunch](https://github.com/shadowninja108/exlaunch).
 Purah Studio copies it for every new mod. It also works on its own with devkitPro and `.\build.ps1`.

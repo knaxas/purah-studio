@@ -321,7 +321,7 @@ impl Buffer {
         out
     }
 
-    /// Ersetzt alle Stellen in einem einzigen Undo-Schritt.
+    /// Ersetzt alles auf einmal, einmal Strg+Z und es ist wieder weg.
     pub fn replace_ranges(&mut self, ranges: &[Range<usize>], text: &str) {
         let edits = ranges.iter().map(|r| (r.clone(), text.to_owned()));
         self.apply_edits(edits.collect());

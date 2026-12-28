@@ -38,7 +38,7 @@ const OWN_VALUES: [&str; 9] = [
 pub struct NewActor {
     pub from: String,
     pub name: String,
-    /// Name und Beschreibung in allen Sprachen, leer heißt: wie das Vorbild
+    /// Name und Beschreibung in allen Sprachen, leer heißt: genau wie beim Vorbild
     pub title: String,
     pub caption: String,
 }
@@ -149,6 +149,17 @@ pub fn check_actor_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Das Bild im Archiv heißt wie der Actor, die Kopie braucht also auch dort ihren Namen.
+fn rename_icon(data: &[u8], from: &str, to: &str) -> Option<Vec<u8>> {
+    let textures = media::texture::Textures::open(data).ok()?;
+    let names = textures.list.iter().enumerate().map(|(i, t)| {
+        let rest = t.name.strip_prefix(from);
+        let name = rest.map_or_else(|| t.name.clone(), |rest| format!("{to}{rest}"));
+        (i, name)
+    });
+    textures.arrange(&names.collect::<Vec<_>>()).ok()
+}
+
 impl Workspace {
     pub fn actors(&self) -> Result<Vec<String>> {
         let entries = self.list("Pack/Actor")?;
@@ -236,6 +247,7 @@ impl Workspace {
         for ending in ["", "_Attached"] {
             let from = icon(&format!("{}{ending}", new.from));
             if let Ok(data) = self.read(&from) {
+                let data = rename_icon(&data, &new.from, &new.name).unwrap_or(data);
                 changes.push((icon(&format!("{}{ending}", new.name)), data));
                 report.push(format!("Icon {}{ending}", new.name));
             }

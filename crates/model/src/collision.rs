@@ -68,7 +68,7 @@ pub fn import(meshes: &[Mesh], materials: &[Material]) -> Result<Collision> {
         }
     }
     if out.triangles.is_empty() {
-        return fail("This glTF file contains no meshes");
+        return fail("This file contains no meshes");
     }
     Ok(out)
 }

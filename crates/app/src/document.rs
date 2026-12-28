@@ -10,6 +10,7 @@ use formats::{edit::Codec, text::Doc, zs};
 use project::{GamePath, Workspace, write_atomic};
 
 use crate::{
+    cave_view::{CaveView, Place},
     collision_view::CollisionView,
     editor::{CodeEditor, Language},
     graph_view::GraphView,
@@ -50,11 +51,11 @@ impl Source {
     }
 }
 
-/// Ergebnis des Ladens im Hintergrund
+/// Was beim Laden im Hintergrund rauskam
 pub struct Loaded {
     pub content: Content,
     pub read_only: Option<String>,
-    /// Wörterbuch einer komprimierten Datei außerhalb des Spiels
+    /// Wörterbuch für gepackte Dateien, die nicht aus dem Spiel sind
     compression: Option<u32>,
     pub disk_time: Option<SystemTime>,
 }
@@ -66,6 +67,7 @@ pub enum Content {
     Links(Box<LinkView>),
     /// Datei, bei Spieldateien der Pfad, und woher die Texturen kommen
     Model(Vec<u8>, Option<GamePath>, Option<Arc<Workspace>>),
+    Cave(Vec<u8>, Place),
 }
 
 fn disk_time(path: &Path) -> Option<SystemTime> {
@@ -103,6 +105,19 @@ pub fn load(source: &Source, workspace: Option<&Arc<Workspace>>) -> Result<Loade
         }
         Source::Note(_) => return Err("This view cannot be reloaded.".into()),
     };
+    let name = source.name();
+    if (model::cave::is_cave(&data) || name.ends_with(".chunk") || name.ends_with(".quad"))
+        && let Some(place) = Place::of(source, workspace)
+    {
+        loaded.content = Content::Cave(data, place);
+        return Ok(loaded);
+    }
+    if MediaView::is_drawn(&name, &data)
+        && let Some(Ok(view)) = MediaView::new(&name, data.clone())
+    {
+        loaded.content = Content::Media(Box::new(view));
+        return Ok(loaded);
+    }
     if formats::xlink::XLink::detect(&data) {
         loaded.content = match LinkView::new(&data, workspace.map(|w| &**w)) {
             Ok(view) => Content::Links(Box::new(view)),
@@ -138,7 +153,7 @@ pub fn load(source: &Source, workspace: Option<&Arc<Workspace>>) -> Result<Loade
 }
 
 fn other(data: Vec<u8>, read_only: &mut Option<String>) -> Content {
-    let data = match MediaView::new(data.clone()) {
+    let data = match MediaView::new("", data.clone()) {
         Some(Ok(view)) => return Content::Media(Box::new(view)),
         Some(Err((e, data))) => {
             *read_only = Some(format!("The file could not be read: {e}"));
@@ -167,6 +182,7 @@ pub enum View {
     Media(Box<MediaView>),
     Model(Box<ModelView>),
     Links(Box<LinkView>),
+    Cave(Box<CaveView>),
 }
 
 #[derive(Default)]
@@ -361,6 +377,7 @@ impl Document {
             Content::Bytes(data) => View::Hex(HexView::new(data)),
             Content::Media(media) => View::Media(media),
             Content::Links(links) => View::Links(links),
+            Content::Cave(data, place) => View::Cave(Box::new(CaveView::new(data, place))),
             Content::Model(data, path, workspace) => {
                 View::Model(Box::new(ModelView::new(data, path, workspace)))
             }
@@ -372,6 +389,7 @@ impl Document {
             View::Media(media) => media.read_only = locked,
             View::Model(model) => model.read_only = locked,
             View::Links(links) => links.read_only = locked,
+            View::Cave(cave) => cave.read_only = locked,
         }
         Self {
             source,
@@ -422,6 +440,7 @@ impl Document {
             View::Media(media) => media.is_modified(),
             View::Model(model) => model.is_modified(),
             View::Links(links) => links.is_modified(),
+            View::Cave(_) => false,
         }
     }
 
@@ -440,6 +459,7 @@ impl Document {
             View::Media(media) => media.revision(),
             View::Model(model) => model.revision(),
             View::Links(links) => links.revision(),
+            View::Cave(_) => 0,
         }
     }
 
@@ -450,6 +470,7 @@ impl Document {
             View::Media(media) => media.mark_saved(revision),
             View::Model(model) => model.mark_saved(revision),
             View::Links(links) => links.mark_saved(revision),
+            View::Cave(_) => {}
         }
     }
 
@@ -464,13 +485,14 @@ impl Document {
                 View::Media(media) => SaveContent::Shared(media.data().clone()),
                 View::Model(model) => SaveContent::Shared(model.data().clone()),
                 View::Links(links) => SaveContent::Built(links.data()),
+                View::Cave(cave) => SaveContent::Shared(cave.data().clone()),
             },
             compression: self.compression,
             revision: self.revision(),
         }
     }
 
-    /// Inhalt für die Wiederherstellung, wenn es kein Text ist
+    /// Was nach einem Absturz zurückkommen soll, wenn es kein Text ist
     pub fn bytes(&self) -> Option<Vec<u8>> {
         match &self.view {
             View::Text {
@@ -484,6 +506,7 @@ impl Document {
             View::Media(media) => Some(media.data().to_vec()),
             View::Model(model) => Some(model.data().to_vec()),
             View::Links(links) => links.data().ok(),
+            View::Cave(_) => None,
         }
     }
 
@@ -543,10 +566,14 @@ impl Document {
                     editor.buffer.rope().len_lines()
                 )
             }
-            View::Hex(hex) => format!("{}   {}", hex.status(), formats::edit::describe(&hex.data)),
+            View::Hex(hex) => {
+                let kind = formats::edit::describe(&self.source.name(), &hex.data);
+                format!("{}   {kind}", hex.status())
+            }
             View::Media(media) => media.status(),
             View::Model(model) => model.status(),
             View::Links(links) => links.status(),
+            View::Cave(cave) => cave.status(),
         }
     }
 
@@ -563,6 +590,7 @@ impl Document {
             View::Media(media) => media.ui(ui),
             View::Model(model) => model.ui(ui),
             View::Links(links) => links.ui(ui),
+            View::Cave(cave) => cave.ui(ui),
             View::Text {
                 editor,
                 codec,

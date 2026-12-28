@@ -1,4 +1,4 @@
-/// DSP-ADPCM: 14 Werte in 8 Byte, ein Kopfbyte mit Vorhersage und Schrittweite
+/// DSP-ADPCM: 14 Werte in 8 Byte, das erste sagt, wie geraten wird und wie groß die Schritte sind
 pub const SAMPLES: usize = 14;
 
 pub type Coefficients = [[i16; 2]; 8];

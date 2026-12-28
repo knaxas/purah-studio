@@ -555,7 +555,7 @@ impl File {
         Ok(())
     }
 
-    /// Schalter am Ausgang und die Liste „vorher ausrechnen“ anpassen
+    /// Schalter am Ausgang und die Liste „vorher ausrechnen“ wieder geradeziehen
     fn tidy(&mut self, from: usize, to: usize) {
         let uses = |file: &Self, node: usize| -> Vec<(usize, usize, usize)> {
             let mut out = Vec::new();

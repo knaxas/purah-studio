@@ -1,4 +1,5 @@
 mod app;
+mod cave_view;
 mod code;
 mod collision_view;
 mod debugger;
@@ -32,5 +33,6 @@ mod tree;
 mod wizard;
 mod workbench;
 mod workshop;
+mod world;
 
 pub use app::App;

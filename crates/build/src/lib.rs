@@ -42,7 +42,7 @@ pub struct Line {
 pub struct Options {
     pub clean: bool,
     pub ryujinx: bool,
-    /// Mod-Ordner weiterer Emulatoren, in die der Editor selbst kopiert
+    /// Mod-Ordner von anderen Emulatoren, da kopiert der Editor selbst rein
     pub copy_to: Vec<PathBuf>,
 }
 
@@ -71,6 +71,14 @@ pub fn build(
         });
     };
     if let Some(workspace) = workspace {
+        for change in project::connect::connect_all(workspace).map_err(ToolError::Failed)? {
+            say(format!("Map: {change}"));
+        }
+        for path in workspace.repair_models().map_err(ToolError::Failed)? {
+            say(format!(
+                "Repaired a model that could crash the game: {path}"
+            ));
+        }
         for change in workspace.update_sizes().map_err(ToolError::Failed)? {
             say(format!("Size table: {change}"));
         }
@@ -244,7 +252,7 @@ pub fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Tauscht nur den Ordner dieses Mods aus, alle anderen bleiben unberührt.
+/// Tauscht nur den Ordner von diesem Mod aus, die anderen fass ich nicht an.
 pub fn deploy(dist: &Path, mods: &Path, name: &str) -> io::Result<()> {
     let target = mods.join(name);
     if name.is_empty() || target.parent() != Some(mods) {
@@ -278,11 +286,11 @@ pub enum Format {
     Atmosphere,
     /// Zum Entpacken in den Mod-Ordner von Ryujinx, Eden und anderen
     Emulator,
-    /// Projektordner für TKMM, lässt sich dort öffnen und weitergeben
+    /// Projektordner für TKMM, kann man dort aufmachen und weitergeben
     Tkmm,
 }
 
-/// ZIP zum Weitergeben. Wählbare Extras liegen als eigene Ordner daneben.
+/// ZIP zum Weitergeben. Extras zum Aussuchen liegen als eigene Ordner daneben.
 pub fn export_zip(project: &Mod, format: Format, target: &Path) -> io::Result<()> {
     let dist = project.dist();
     if !dist.is_dir() {
@@ -461,7 +469,7 @@ mod tests {
         assert!(deploy(&root, &mods, "../weg").is_err());
     }
 
-    /// Neuer Mod, Tippfehler, Fehler zeigt auf die Zeile, danach baut er
+    /// Neuer Mod mit Tippfehler: der Fehler zeigt auf die Zeile, und ohne Tippfehler baut er
     #[test]
     fn new_mod_with_typo_is_built() {
         let Some(template) = std::env::var_os("PURAH_TEST_TEMPLATE") else {
@@ -504,7 +512,7 @@ mod tests {
         assert!(mods.join("Purah Test/exefs/subsdk9").is_file());
     }
 
-    /// Die Vorlage aus dem Programm muss allein reichen, mit und ohne Schrift für OnDraw.
+    /// Die eingebaute Vorlage muss alleine reichen, mit und ohne Schrift für OnDraw.
     #[test]
     fn built_in_template_builds() {
         if !Path::new("C:/devkitPro/msys2").is_dir() {
@@ -536,7 +544,7 @@ mod tests {
         assert!(!has(&module(&Options::default()), off));
     }
 
-    /// Alle Einsteiger-Funktionen zusammen müssen mit der echten Vorlage bauen.
+    /// Alle Funktionen aus dem Easy Mode auf einmal, und das muss mit der echten Vorlage bauen.
     #[test]
     fn easy_functions_compile() {
         let Some(template) = std::env::var_os("PURAH_TEST_TEMPLATE") else {

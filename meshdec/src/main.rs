@@ -30,22 +30,53 @@ fn chunk(data: &[u8]) -> Vec<u8> {
     out
 }
 
+fn unpack(data: &[u8]) -> Option<Vec<u8>> {
+    let work = || {
+        if data.starts_with(b"FMSH") {
+            model(data)
+        } else {
+            chunk(data)
+        }
+    };
+    std::panic::catch_unwind(work).ok()
+}
+
+/// Eins nach dem anderen: Länge und Daten rein, dann 1 oder 0 für kaputt, Länge und Daten raus.
+fn stream() {
+    let (mut input, mut output) = (std::io::stdin().lock(), std::io::stdout().lock());
+    let mut size = [0; 4];
+    while input.read_exact(&mut size).is_ok() {
+        let mut data = vec![0; u32::from_le_bytes(size) as usize];
+        if input.read_exact(&mut data).is_err() {
+            return;
+        }
+        let out = unpack(&data);
+        let mut head = vec![u8::from(out.is_some())];
+        let out = out.unwrap_or_default();
+        head.extend((out.len() as u32).to_le_bytes());
+        let sent = output
+            .write_all(&head)
+            .and_then(|()| output.write_all(&out));
+        if sent.and_then(|()| output.flush()).is_err() {
+            return;
+        }
+    }
+}
+
 fn main() {
     std::panic::set_hook(Box::new(|info| {
         let text = info.payload_as_str().unwrap_or("the data is damaged");
         eprintln!("{text}");
     }));
+    match std::env::args().nth(1).as_deref() {
+        Some("--version") => return println!("meshdec 2"),
+        Some("--stream") => return stream(),
+        _ => {}
+    }
     let mut data = Vec::new();
     std::io::stdin().read_to_end(&mut data).expect("no input");
-    let out = std::panic::catch_unwind(|| {
-        if data.starts_with(b"FMSH") {
-            model(&data)
-        } else {
-            chunk(&data)
-        }
-    });
-    match out {
-        Ok(out) => std::io::stdout().write_all(&out).expect("no output"),
-        Err(_) => std::process::exit(1),
+    match unpack(&data) {
+        Some(out) => std::io::stdout().write_all(&out).expect("no output"),
+        None => std::process::exit(1),
     }
 }

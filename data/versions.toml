@@ -16,6 +16,7 @@ symbols = "lotuskit_TOTK_110.tsv"
 [[version]]
 name = "1.1.1"
 code = "111"
+build_id = "168DD518D925C7A327677286E72FEDA833314919"
 symbols = "lotuskit_TOTK_111.tsv"
 
 [[version]]
@@ -26,6 +27,7 @@ symbols = "lotuskit_TOTK_112.tsv"
 [[version]]
 name = "1.2.0"
 code = "120"
+build_id = "6F32C68DD3BC7D77AA714B80E92A096A737CDA77"
 symbols = "lotuskit_TOTK_120.tsv"
 
 [[version]]

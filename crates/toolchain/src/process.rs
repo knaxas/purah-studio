@@ -87,7 +87,7 @@ pub fn run(
     Ok(Output { success, text })
 }
 
-/// Meldet jede Ausgabezeile sofort, damit man beim Bauen zuschauen kann.
+/// Gibt jede Zeile sofort weiter, damit man beim Bauen zuschauen kann.
 pub fn run_lines(
     command: &mut Command,
     control: &Control,

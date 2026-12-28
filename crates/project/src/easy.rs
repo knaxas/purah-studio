@@ -1,5 +1,5 @@
-//! Fertige Funktionen für Einsteiger. Sie landen in einer easy.hpp neben der main.cpp,
-//! jede in einem eigenen Block, dessen Kopfzeile die Einstellungen trägt.
+//! Fertige Funktionen für alle, die noch nicht coden können. Die landen in einer easy.hpp neben der
+//! main.cpp, jede in ihrem eigenen Block, und in der ersten Zeile davon stehen die Einstellungen.
 use std::{fs, path::Path};
 
 use crate::write_atomic;
@@ -8,7 +8,7 @@ pub const HEADER: &str = "code/source/program/easy.hpp";
 pub const MAIN: &str = "code/source/program/main.cpp";
 const WORLD: &str = "code/source/program/world.hpp";
 /// Nur dafür stimmen die Adressen
-pub const VERSIONS: [&str; 2] = ["1.0.0", "1.2.1"];
+pub const VERSIONS: [&str; 5] = ["1.0.0", "1.1.0", "1.1.1", "1.2.0", "1.2.1"];
 
 const CALLS: &str = "// [calls]";
 const CALLS_END: &str = "// [end calls]";
@@ -457,15 +457,20 @@ void OnFrame(totk::ActorBase* link) {
             buttons("button", "Buttons", "ZL + D-pad up"),
         ],
         code: "\
-volatile bool s_Go = false;
+volatile int s_Push = 0;
 
 void OnButtons(u64 held, u64 pressed) {
-    if (Pressed(held, pressed, ButtonHold, ButtonPress)) s_Go = true;
+    if (Pressed(held, pressed, ButtonHold, ButtonPress)) s_Push = 4;
 }
 
+// the ground holds Link, so first lift him a bit and then push for three frames
 void OnFrame(totk::ActorBase* link) {
-    if (s_Go) world::Push(link, totk::Vec3f{0, Speed, 0});
-    s_Go = false;
+    if (s_Push == 0) return;
+    totk::Vec3f pos = totk::ActorPos(link);
+    pos.y += 0.5f;
+    if (s_Push == 4) game::SetTransform(link, pos, totk::ActorRot(link));
+    else world::Push(link, totk::Vec3f{0, Speed, 0});
+    s_Push = s_Push - 1;
 }",
     },
     Recipe {
@@ -626,6 +631,7 @@ constexpr bool Is(const char* a, const char* b) {
 
 volatile bool s_Go = false;
 volatile int s_Show = 0;
+int s_Push = 0;
 int s_Sky = 0;
 bool s_Was = false;
 u64 s_Timer = 0;
@@ -667,7 +673,7 @@ void Act(totk::ActorBase* link) {
         *life = *life - quarters < 1 ? 1 : *life - quarters;
     if (Is(Then, \"stamina\")) FillStamina(link);
     if (Is(Then, \"spawn\")) s_Spawner.Start(1);
-    if (Is(Then, \"push\")) world::Push(link, totk::Vec3f{0, Amount, 0});
+    if (Is(Then, \"push\")) s_Push = 4;
     if (Is(Then, \"give\")) world::AddRupees(static_cast<s32>(Amount));
     if (Is(Then, \"take\")) world::AddRupees(-static_cast<s32>(Amount));
     if (Is(Then, \"time\")) world::SetHour(Hour);
@@ -678,6 +684,14 @@ void Act(totk::ActorBase* link) {
 void OnFrame(totk::ActorBase* link) {
     s_Spawner.OnFrame(link, What, 4);
     if (s_Show > 0) s_Show = s_Show - 1;
+    // the ground holds Link, so first lift him a bit and then push for three frames
+    if (s_Push > 0) {
+        totk::Vec3f pos = totk::ActorPos(link);
+        pos.y += 0.5f;
+        if (s_Push == 4) game::SetTransform(link, pos, totk::ActorRot(link));
+        else world::Push(link, totk::Vec3f{0, Amount, 0});
+        s_Push--;
+    }
     if (s_Sky > 0) {
         if (--s_Sky > 0) world::SetWeather(Weather);
         else world::ResetWeather();
@@ -696,7 +710,7 @@ void OnDraw(draw::Canvas& c) {
 ];
 
 const START: &str = r#"#pragma once
-// Written by the Easy Mode of Purah Studio, for game version 1.0.0 and 1.2.1.
+// Written by the Easy Mode of Purah Studio, for the game versions 1.0.0 to 1.2.1 (not 1.1.2).
 // You can change the code here. The Easy Mode then leaves that function alone.
 #include "totk.hpp"
 #include "game.hpp"
@@ -754,9 +768,9 @@ namespace easy {
 
     // the stamina values sit inside Link's player component 0x75
     inline float* Stamina(totk::ActorBase* link, uintptr_t field) {
-        constexpr totk::ByVersion Start{0x1358, 0x1388};
+        const uintptr_t start = totk::Version() == totk::GameVersion::V100 ? 0x1358 : 0x1388;
         const uintptr_t player = world::Component(link, 0x75);
-        return player != 0 ? At<float>(player + Start + field) : nullptr;
+        return player != 0 ? At<float>(player + start + field) : nullptr;
     }
 
     // the most we have seen is the full bar
@@ -893,7 +907,7 @@ impl Recipe {
         lines
     }
 
-    /// Passt fremde oder fehlende Werte an das Erlaubte an.
+    /// Biegt komische oder fehlende Werte so hin, dass sie erlaubt sind.
     fn clean(&self, table: &toml::Table) -> Vec<Value> {
         let values = self.params.iter().zip(self.defaults());
         values
@@ -975,7 +989,7 @@ fn blocks(lines: &[String]) -> Vec<Block> {
     found
 }
 
-/// Setzt, ersetzt oder entfernt einen Block und schreibt die Aufrufe am Ende neu.
+/// Block rein, austauschen oder raus, danach werden die Aufrufe am Ende neu geschrieben.
 fn change(
     text: &str,
     number: Option<u32>,
@@ -1077,7 +1091,7 @@ fn missing(what: &str) -> String {
     format!("main.cpp looks different from the template, “{what}” is missing.")
 }
 
-/// Zeile, vor der neuer Code in dieser Funktion landet, und seine Einrückung
+/// Vor dieser Zeile landet neuer Code in der Funktion, und so weit wird er eingerückt
 fn spot(lines: &[String], place: Place) -> Result<(usize, String), String> {
     let head = match place {
         Place::Top | Place::Calc => ON_CALC,
@@ -1103,7 +1117,7 @@ fn spot(lines: &[String], place: Place) -> Result<(usize, String), String> {
     }
 }
 
-/// Setzt Code an die passende Stelle der main.cpp. Gibt auch die erste neue Zeile zurück.
+/// Packt Code an die richtige Stelle in der main.cpp. Zurück kommt auch die erste neue Zeile.
 pub fn insert_code(text: &str, place: Place, code: &str) -> Result<(String, usize), String> {
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
     let (at, indent) = spot(&lines, place)?;
@@ -1165,7 +1179,7 @@ pub fn first_line(root: &Path) -> usize {
     line.unwrap_or(0)
 }
 
-/// Mods von früher haben eine Vorlage, zu der die Funktionen von heute nicht passen.
+/// Alte Mods haben noch eine alte Vorlage, da laufen die Funktionen von heute nicht.
 fn up_to_date(root: &Path, header: &str) -> Result<(), String> {
     if root.join(WORLD).is_file() && header.contains("FillStamina(") {
         return Ok(());

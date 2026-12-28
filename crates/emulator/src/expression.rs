@@ -1,4 +1,4 @@
-//! Kleine Rechenausdrücke für den Debugger: `x0`, `u32[x0 + 0x10] == 5`, `f32[sp+8] > 1.5`
+//! Damit rechnet der Debugger: `x0`, `u32[x0 + 0x10] == 5`, `f32[sp+8] > 1.5`
 use crate::gdb::Registers;
 
 #[derive(Clone, Copy, Debug, PartialEq)]

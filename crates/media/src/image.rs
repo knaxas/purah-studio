@@ -149,7 +149,7 @@ pub fn gray_to_png(width: usize, height: usize, values: &[u16]) -> Result<Vec<u8
     Ok(out)
 }
 
-/// Breite, Höhe und Werte. Bei Farbbildern zählt der erste Kanal.
+/// Breite, Höhe und Werte. Ist das Bild bunt, nehm ich nur den ersten Kanal.
 pub fn gray_from_png(data: &[u8]) -> Result<(usize, usize, Vec<u16>)> {
     let bad = |e: png::DecodingError| Error(format!("The PNG cannot be read: {e}"));
     let decoder = png::Decoder::new(std::io::Cursor::new(data));

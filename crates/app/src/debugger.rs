@@ -32,7 +32,7 @@ pub enum Action {
     Thread(String),
     Breakpoint(Breakpoint, bool),
     Watch(u64, u64, Watch, bool),
-    /// Ausdrücke, die nach jedem Halt ausgerechnet werden
+    /// Die rechne ich nach jedem Anhalten neu aus
     Values(Vec<String>, Names),
     /// Ab hier Speicher zeigen, die Adresse ist ein Ausdruck
     Memory(String, Names),
@@ -67,7 +67,7 @@ pub struct Snapshot {
     pub watches: Vec<(u64, u64, Watch)>,
     pub values: Vec<(String, Result<String, String>)>,
     pub memory: Option<(u64, Vec<u8>)>,
-    /// Modul-Liste vom Stub, noch nicht ausgewertet
+    /// Modul-Liste vom Stub, noch ganz roh
     pub modules: String,
     pub live: Option<Live>,
     pub error: Option<String>,
@@ -132,7 +132,7 @@ struct Session<'a> {
     state: &'a Mutex<Snapshot>,
     ctx: &'a Context,
     breakpoints: Vec<Breakpoint>,
-    /// Einmaliger Haltepunkt und der kleinste Stackzeiger, bei dem er zählt
+    /// Haltepunkt für genau einmal, und ab welchem Stackzeiger er zählt
     once: Option<(u64, u64)>,
     values: (Vec<String>, Names),
     memory: Option<(String, Names)>,

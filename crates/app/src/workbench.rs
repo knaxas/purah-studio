@@ -33,6 +33,7 @@ use crate::{
     shared::{BAD, Shared, WARNING, title},
     testing::Testing,
     workshop::{Outcome, Workshop},
+    world::WorldView,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +44,7 @@ pub enum Tab {
     Workshop,
     Values,
     Map,
+    World,
     Game,
     Search,
     Output,
@@ -134,6 +136,7 @@ pub struct Workbench {
     pub workshop: Workshop,
     forms: Forms,
     pub map: MapView,
+    pub world: WorldView,
     outcome: Option<Outcome>,
     /// Offene Spieldateien neu laden
     stale: bool,
@@ -211,6 +214,7 @@ impl Workbench {
             workshop: Workshop::default(),
             forms: Forms::default(),
             map: MapView::default(),
+            world: WorldView::default(),
             outcome: None,
             stale: false,
             quit_now: false,
@@ -290,7 +294,7 @@ impl Workbench {
         }
     }
 
-    /// Nach geänderten Einstellungen, zum Beispiel einer anderen Spielversion
+    /// Wenn an den Einstellungen gedreht wurde, zum Beispiel andere Spielversion
     pub fn update_game(&mut self, shared: &mut Shared) {
         // klappts einmal nicht, bringt der nächste versuch im nächsten bild auch nix
         if shared.settings.game().map(|g| &g.romfs) != self.tried_dump.as_ref() {
@@ -336,8 +340,8 @@ impl Workbench {
                 let same = matches!(
                     (t, tab),
                     (
-                        Tab::Document(_) | Tab::Values | Tab::Map,
-                        Tab::Document(_) | Tab::Values | Tab::Map
+                        Tab::Document(_) | Tab::Values | Tab::Map | Tab::World,
+                        Tab::Document(_) | Tab::Values | Tab::Map | Tab::World
                     )
                 );
                 let side = |t: &Tab| {
@@ -351,7 +355,7 @@ impl Workbench {
             });
             match next_to {
                 Some(path) => self.dock.set_focused_node_and_surface(path.node_path()),
-                None if matches!(tab, Tab::Document(_) | Tab::Map) => {
+                None if matches!(tab, Tab::Document(_) | Tab::Map | Tab::World) => {
                     let output = self.dock.find_tab(&Tab::Output);
                     let node = output.map_or(NodeIndex::root(), |p| p.node);
                     let main = self.dock.main_surface_mut();
@@ -607,7 +611,7 @@ impl Workbench {
         }
     }
 
-    /// Offene, ungespeicherte Datei, in die der Easy Mode schreiben würde
+    /// Ist noch offen und nicht gespeichert, und genau da will der Easy Mode reinschreiben
     fn unsaved_easy(&self) -> Option<&'static str> {
         let root = &self.project.as_ref()?.root;
         let is_open = |file: &str| {
@@ -705,6 +709,20 @@ impl Workbench {
 
     /// PNG oder WAV auf eine passende offene Datei gezogen
     pub fn drop_file(&mut self, ctx: &Context, path: &Path) -> bool {
+        let is_model = Workshop::accepts(path) && self.project.is_some();
+        if is_model && self.workshop.wants_model(ctx) {
+            self.workshop.use_model(path);
+            return true;
+        }
+        let used = self.drop_on_document(ctx, path);
+        if !used && is_model {
+            self.workshop.use_model(path);
+            self.show(Tab::Workshop);
+        }
+        used || is_model
+    }
+
+    fn drop_on_document(&mut self, ctx: &Context, path: &Path) -> bool {
         match self.document_mut().map(|d| &mut d.view) {
             Some(View::Media(media)) => {
                 let fits = media.accepts(path) && !media.read_only && !media.is_busy();
@@ -1662,7 +1680,10 @@ impl Workbench {
                         if shared.settings.game().is_some_and(|g| !VERSIONS.contains(&&*g.version)) {
                             ui.colored_label(
                                 WARNING,
-                                "The template works with 1.0.0 and 1.2.1. For other versions you have to transfer its offsets.",
+                                format!(
+                                    "The template works with {}. For other versions you have to transfer its offsets.",
+                                    VERSIONS.join(", ")
+                                ),
                             );
                         }
                     }
@@ -1685,14 +1706,14 @@ impl Workbench {
                                         shared.notices.push(e);
                                     }
                                     let game = shared.settings.game().map(|g| g.version.clone());
-                                    // die vorlage kann beide versionen auf einmal
-                                    let both = || VERSIONS.map(str::to_owned).to_vec();
+                                    // die vorlage kann alle versionen auf einmal
+                                    let all = || VERSIONS.map(str::to_owned).to_vec();
                                     let targets = match game {
                                         Some(v) if *kind == ModKind::Romfs => vec![v],
                                         Some(v) if !self.easy_mod && !VERSIONS.contains(&&*v) => {
                                             vec![v]
                                         }
-                                        _ => both(),
+                                        _ => all(),
                                     };
                                     shared.set_targets(&project.root, targets);
                                     opened = self.open_project(shared, &project.root);
@@ -1759,7 +1780,7 @@ impl Workbench {
                                     editor.go_to(number.saturating_sub(1), 0);
                                 }
                                 View::Hex(hex) => hex.go_to(number),
-                                View::Media(_) | View::Model(_) | View::Links(_) => {}
+                                View::Media(_) | View::Model(_) | View::Links(_) | View::Cave(_) => {}
                             }
                         }
                     }
@@ -1780,6 +1801,9 @@ impl Workbench {
                     ui.add_sized([500.0, 22.0], TextEdit::singleline(text)).request_focus();
                     if text.trim().is_empty() {
                         return;
+                    }
+                    if let Some(workspace) = self.workspace.clone() {
+                        self.game.update_index(ctx, &workspace);
                     }
                     let mut found = self.own_files(text);
                     let game = self.game.search(text).into_iter().take(200);
@@ -2021,6 +2045,12 @@ impl TabViewer for Viewer<'_> {
                 "Map"
             }
             .into(),
+            Tab::World => if self.bench.map.is_modified() {
+                "3D map *"
+            } else {
+                "3D map"
+            }
+            .into(),
             Tab::Game => "Game files".into(),
             Tab::Search => "Search".into(),
             Tab::Output => "Output".into(),
@@ -2111,13 +2141,18 @@ impl TabViewer for Viewer<'_> {
                     bench.stale = true;
                 }
             }
-            Tab::Map => {
+            Tab::Map | Tab::World => {
                 bench.map.is_live = bench.testing.is_live();
                 bench.map.link = bench.testing.link();
                 if let Some(place) = bench.map.teleport.take() {
                     bench.testing.wish(Wish::Teleport(place));
                 }
-                if bench.map.ui(ui, bench.workspace.as_ref()) {
+                let workspace = bench.workspace.as_ref();
+                let wrote = match tab {
+                    Tab::World => bench.world.ui(ui, &mut bench.map, workspace),
+                    _ => bench.map.ui(ui, workspace),
+                };
+                if wrote {
                     bench.game.refresh();
                     bench.stale = true;
                 }
