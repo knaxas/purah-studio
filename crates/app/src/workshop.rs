@@ -128,7 +128,7 @@ impl Default for Look {
 
 impl Fitting {
     fn show(&mut self, ui: &mut Ui, plan: &mut Plan, look: &mut Look) {
-        let size = 320.0;
+        let size = ui.available_width().clamp(320.0, 480.0).floor();
         let (area, drag) = ui.allocate_exact_size(vec2(size, size), Sense::drag());
         let joints = look.joints && self.rig.is_some();
         let camera = match &self.rig {
