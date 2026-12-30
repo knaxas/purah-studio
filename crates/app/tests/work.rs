@@ -1137,7 +1137,8 @@ fn workshop_creates_and_changes_actors() {
     fill(&mut w, "Copy of", "Enemy_Bokoblin_Junior");
     click(&mut w, "Enemy");
     wait_for(&mut w, "Own model and textures");
-    click(&mut w, "Put it on the map");
+    // die liste darüber lädt noch und schiebt, ein mausklick geht da manchmal daneben
+    w.get_by_label("Put it on the map").click_accesskit();
     for _ in 0..200 {
         w.step();
         thread::sleep(Duration::from_millis(10));

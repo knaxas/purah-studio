@@ -100,6 +100,8 @@ struct Fitting {
     rigged: bool,
     notes: Vec<String>,
     camera: Camera,
+    /// Wo die Figur steht, wenn sie sich nicht bewegt
+    middle: [f32; 3],
     texture: Option<(Drawn, TextureHandle)>,
 }
 
@@ -126,9 +128,18 @@ impl Default for Look {
     }
 }
 
+/// Der Durchschnitt von allen Punkten. Der wackelt nicht, nur weil ein Arm ausholt.
+fn middle(meshes: &[render::Mesh]) -> [f32; 3] {
+    let points = || meshes.iter().flat_map(|m| &m.points);
+    let count = points().count().max(1) as f32;
+    [0, 1, 2].map(|k| points().map(|p| p[k]).sum::<f32>() / count)
+}
+
 impl Fitting {
     fn show(&mut self, ui: &mut Ui, plan: &mut Plan, look: &mut Look) {
-        let size = ui.available_width().clamp(320.0, 480.0).floor();
+        // sonst liegen die knöpfe darunter bei kleinen fenstern draußen
+        let most = (ui.ctx().content_rect().height() * 0.4).clamp(320.0, 480.0);
+        let size = ui.available_width().clamp(320.0, most).floor();
         let (area, drag) = ui.allocate_exact_size(vec2(size, size), Sense::drag());
         let joints = look.joints && self.rig.is_some();
         let camera = match &self.rig {
@@ -212,6 +223,12 @@ impl Fitting {
                 _ => {
                     self.body
                         .pose(&self.bones, motion.zip(frame.map(|f| f as f32)));
+                    // manche angriffe springen meterweit, da muss die kamera mit
+                    let now = middle(&self.body.meshes);
+                    let mut camera = camera;
+                    for k in 0..3 {
+                        camera.target[k] += now[k] - self.middle[k];
+                    }
                     let levels = std::slice::from_ref(&self.levels);
                     render::draw(&self.body.meshes, levels, &camera, sharp)
                 }
@@ -490,6 +507,8 @@ fn field(ui: &mut Ui, name: &str, value: &mut String, hint: &str) {
         let label = ui.label(name);
         ui.add(
             TextEdit::singleline(value)
+                // sonst springt der cursor ins nachbarfeld, sobald drüber eine zeile dazukommt
+                .id(egui::Id::unique(("werkstatt", name)))
                 .hint_text(hint)
                 .desired_width(f32::INFINITY),
         )
@@ -629,6 +648,7 @@ impl Workshop {
                 camera.pitch = 0.1;
                 camera.distance *= 0.85;
                 Ok(Fitting {
+                    middle: middle(std::slice::from_ref(&preview.mesh)),
                     body: Body::single(preview.mesh, preview.weights),
                     bones: preview.bones,
                     motions: preview.motions,
